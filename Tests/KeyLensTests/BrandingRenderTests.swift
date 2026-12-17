@@ -41,32 +41,112 @@ final class BrandingRenderTests: XCTestCase {
         let corner = try XCTUnwrap(srgb(rep.colorAt(x: 4, y: 4)))
         XCTAssertLessThan(corner.alpha, 0.05)
 
-        // Black interior above the glyph.
-        let interior = try XCTUnwrap(srgb(rep.colorAt(x: 512, y: 180)))
-        XCTAssertGreaterThan(interior.alpha, 0.95)
-        XCTAssertLessThan(max(interior.red, interior.green, interior.blue), 0.12)
+        // Borderless dark obsidian rounded square: outer perimeter stays dark with no colored frame ring.
+        for point in [(512, 74), (74, 240), (950, 512), (480, 910)] {
+            let sample = try XCTUnwrap(srgb(rep.colorAt(x: point.0, y: point.1)))
+            XCTAssertGreaterThan(sample.alpha, 0.95)
+            XCTAssertLessThan(
+                max(sample.red, sample.green, sample.blue),
+                0.12,
+                "borderless rounded-square margin at \(point) should stay dark obsidian"
+            )
+        }
+        let outsideDark = try XCTUnwrap(srgb(rep.colorAt(x: 950, y: 512)))
 
-        // Rainbow ring at the top edge (between the outer 44px and inner 104px bounds).
-        let ring = try XCTUnwrap(srgb(rep.colorAt(x: 512, y: 74)))
-        XCTAssertGreaterThan(ring.alpha, 0.9)
-        XCTAssertGreaterThan(ring.saturation, 0.35, "ring should be rainbow colored, not monochrome")
-        let left = try XCTUnwrap(srgb(rep.colorAt(x: 74, y: 512)))
-        let right = try XCTUnwrap(srgb(rep.colorAt(x: 950, y: 512)))
-        XCTAssertGreaterThan(abs(left.red - right.red) + abs(left.green - right.green) + abs(left.blue - right.blue), 0.4)
+        // Subtle abstract scale-reference key flanking the lens on the home-row axis.
+        let flankingKey = try XCTUnwrap(srgb(rep.colorAt(x: 850, y: 466)))
+        XCTAssertGreaterThan(
+            flankingKey.luminance,
+            outsideDark.luminance + 0.06,
+            "abstract flanking home-row key should provide subtle scale contrast outside the lens"
+        )
 
-        // KeyLens glyph: a rainbow magnifying lens (ring + handle) focusing a keycap.
-        let lensRing = try XCTUnwrap(srgb(rep.colorAt(x: 450, y: 270)))
-        XCTAssertGreaterThan(lensRing.saturation, 0.25, "lens ring should be rainbow colored")
-        let lensHole = try XCTUnwrap(srgb(rep.colorAt(x: 450, y: 315)))
-        XCTAssertLessThan(max(lensHole.red, lensHole.green, lensHole.blue), 0.15)
-        let keycap = try XCTUnwrap(srgb(rep.colorAt(x: 420, y: 410)))
-        XCTAssertGreaterThan(keycap.saturation, 0.25, "keycap inside the lens should be rainbow colored")
-        let gapBetweenKeycapAndLens = try XCTUnwrap(srgb(rep.colorAt(x: 450, y: 340)))
-        XCTAssertLessThan(max(gapBetweenKeycapAndLens.red, gapBetweenKeycapAndLens.green, gapBetweenKeycapAndLens.blue), 0.15)
-        let handle = try XCTUnwrap(srgb(rep.colorAt(x: 658, y: 653)))
-        XCTAssertGreaterThan(handle.saturation, 0.25, "lens handle should be rainbow colored")
-        let outsideGlyph = try XCTUnwrap(srgb(rep.colorAt(x: 820, y: 512)))
-        XCTAssertLessThan(max(outsideGlyph.red, outsideGlyph.green, outsideGlyph.blue), 0.15)
+        // Enlarged solid pastel-rainbow lens ring around the 3D glass dome.
+        let lensRimTop = try XCTUnwrap(srgb(rep.colorAt(x: 480, y: 168)))
+        let lensRimLeft = try XCTUnwrap(srgb(rep.colorAt(x: 182, y: 466)))
+        let lensRimRight = try XCTUnwrap(srgb(rep.colorAt(x: 778, y: 466)))
+        XCTAssertGreaterThan(lensRimTop.saturation, 0.15, "lens ring top should be pastel rainbow colored")
+        XCTAssertGreaterThan(lensRimLeft.saturation, 0.18, "lens ring left should be pastel rainbow colored")
+        XCTAssertGreaterThan(lensRimRight.saturation, 0.14, "lens ring right should be pastel rainbow colored")
+        XCTAssertGreaterThan(
+            abs(lensRimLeft.red - lensRimRight.red)
+                + abs(lensRimLeft.green - lensRimRight.green)
+                + abs(lensRimLeft.blue - lensRimRight.blue),
+            0.35,
+            "lens ring should transition smoothly across pastel rainbow hues"
+        )
+
+        // 3D optical glass dome specular reflection vs. dark lens interior well.
+        let domeGlare = try XCTUnwrap(srgb(rep.colorAt(x: 295, y: 290)))
+        let lensWellDark = try XCTUnwrap(srgb(rep.colorAt(x: 610, y: 590)))
+        XCTAssertGreaterThan(domeGlare.luminance, 0.65, "convex glass dome should show an upper-left specular reflection")
+        XCTAssertLessThan(domeGlare.saturation, 0.15, "glass specular highlight should read as neutral optical glare")
+        XCTAssertLessThan(lensWellDark.luminance, 0.28, "dark optical interior well should provide contrast around the focal keycap")
+
+        // Magnified home-position keycap inside the glass dome (solid pastel rainbow + dark cutout homing bar).
+        let keycapLowerLeft = try XCTUnwrap(srgb(rep.colorAt(x: 405, y: 495)))
+        let keycapUpperRight = try XCTUnwrap(srgb(rep.colorAt(x: 550, y: 420)))
+        XCTAssertGreaterThan(keycapLowerLeft.saturation, 0.15, "magnified keycap should carry pastel rainbow hues")
+        XCTAssertGreaterThan(keycapUpperRight.saturation, 0.15, "magnified keycap should carry pastel rainbow hues")
+        XCTAssertGreaterThan(keycapUpperRight.luminance, lensWellDark.luminance + 0.50, "magnified keycap should stand out clearly from the dark lens well")
+        XCTAssertGreaterThan(
+            abs(keycapLowerLeft.red - keycapUpperRight.red)
+                + abs(keycapLowerLeft.green - keycapUpperRight.green)
+                + abs(keycapLowerLeft.blue - keycapUpperRight.blue),
+            0.30,
+            "magnified keycap should transition across pastel rainbow hues"
+        )
+        let homingBar = try XCTUnwrap(srgb(rep.colorAt(x: 480, y: 530)))
+        XCTAssertLessThan(
+            homingBar.luminance,
+            keycapLowerLeft.luminance - 0.20,
+            "magnified home-position keycap should feature a distinct homing bar cutout"
+        )
+
+        // Abstract solid pastel-rainbow dot handle at 45° bottom-right, cleanly separated from the lens ring.
+        let dotHandle = try XCTUnwrap(srgb(rep.colorAt(x: 780, y: 766)))
+        let gapBetweenLensAndDot = try XCTUnwrap(srgb(rep.colorAt(x: 722, y: 708)))
+        XCTAssertGreaterThan(dotHandle.saturation, 0.20, "abstract dot handle should be pastel rainbow colored")
+        XCTAssertGreaterThan(dotHandle.luminance, 0.65, "abstract dot handle should be clearly visible")
+        XCTAssertLessThan(gapBetweenLensAndDot.luminance, 0.15, "dot handle should sit cleanly detached from the lens ring")
+    }
+
+    func testKeyLensIconRemainsLegibleAtSmallSizes() throws {
+        let icon = BrandAssets.appIconImage()
+        for dimension in [16, 32] {
+            let scaled = try XCTUnwrap(downsample(icon, to: dimension))
+            XCTAssertEqual(scaled.pixelsWide, dimension)
+            XCTAssertEqual(scaled.pixelsHigh, dimension)
+
+            // Corners remain transparent outside the rounded square silhouette.
+            let corner = try XCTUnwrap(srgb(scaled.colorAt(x: 0, y: 0)))
+            XCTAssertLessThan(corner.alpha, 0.1, "\(dimension)px corner should stay transparent")
+
+            // Enlarged solid pastel rainbow lens ring stays legible after downscaling.
+            let lensTopX = Int(round(Double(dimension) * 0.469))
+            let lensTopY = Int(round(Double(dimension) * 0.165))
+            let lensRing = try XCTUnwrap(srgb(scaled.colorAt(x: lensTopX, y: lensTopY)))
+            XCTAssertGreaterThan(lensRing.luminance, 0.45, "\(dimension)px pastel rainbow lens ring should stay bright and clear")
+            XCTAssertGreaterThan(lensRing.saturation, 0.12, "\(dimension)px pastel rainbow lens ring should preserve hue")
+
+            // Magnified focal keycap near center remains clearly brighter than the dark borderless margin.
+            let focalX = Int(round(Double(dimension) * 0.47))
+            let focalY = Int(round(Double(dimension) * 0.455))
+            let darkX = Int(round(Double(dimension) * 0.92))
+            let darkY = Int(round(Double(dimension) * 0.50))
+            let focal = try XCTUnwrap(srgb(scaled.colorAt(x: focalX, y: focalY)))
+            let darkField = try XCTUnwrap(srgb(scaled.colorAt(x: darkX, y: darkY)))
+            XCTAssertGreaterThan(
+                focal.luminance,
+                darkField.luminance + 0.45,
+                "\(dimension)px magnified keycap should remain clearly distinguishable from the dark obsidian field"
+            )
+            XCTAssertGreaterThan(
+                colorfulPixelRatio(scaled, step: 1, minSaturation: 0.14),
+                0.20,
+                "\(dimension)px icon should preserve pastel rainbow lens and keycap accents"
+            )
+        }
     }
 
     // MARK: - Offscreen renders (monochrome theme)
@@ -363,6 +443,41 @@ final class BrandingRenderTests: XCTestCase {
             guard maxValue > 0 else { return 0 }
             return (maxValue - minValue) / maxValue
         }
+
+        var luminance: Double {
+            0.2126 * red + 0.7152 * green + 0.0722 * blue
+        }
+    }
+
+    private func downsample(_ image: NSImage, to dimension: Int) -> NSBitmapImageRep? {
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: dimension,
+            pixelsHigh: dimension,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .calibratedRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        rep.size = NSSize(width: dimension, height: dimension)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        image.draw(
+            in: NSRect(x: 0, y: 0, width: dimension, height: dimension),
+            from: .zero,
+            operation: .copy,
+            fraction: 1.0
+        )
+        context.flushGraphics()
+        return rep
     }
 
     private func srgb(_ color: NSColor?) -> RGB? {
@@ -406,13 +521,13 @@ final class BrandingRenderTests: XCTestCase {
         return count > 0 ? total / Double(count) : 0
     }
 
-    private func colorfulPixelRatio(_ rep: NSBitmapImageRep) -> Double {
+    private func colorfulPixelRatio(_ rep: NSBitmapImageRep, step: Int = 6, minSaturation: Double = 0.3) -> Double {
         var colorful = 0
         var count = 0
-        for y in stride(from: 0, to: rep.pixelsHigh, by: 6) {
-            for x in stride(from: 0, to: rep.pixelsWide, by: 6) {
+        for y in stride(from: 0, to: rep.pixelsHigh, by: step) {
+            for x in stride(from: 0, to: rep.pixelsWide, by: step) {
                 guard let color = srgb(rep.colorAt(x: x, y: y)) else { continue }
-                if color.saturation > 0.3, color.alpha > 0.5 { colorful += 1 }
+                if color.saturation > minSaturation, color.alpha > 0.5 { colorful += 1 }
                 count += 1
             }
         }
