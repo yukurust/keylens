@@ -40,7 +40,7 @@ macOS 26（Tahoe）以降向けの、メニューバー常駐型キーボード�
 - **オプションの Karabiner-Elements 連携（既定 OFF）** — ON にすると `~/.config/karabiner/karabiner.json` を読み取り専用で監視し、simple_modifications / complex_modifications / 変数レイヤーを表示へ反映します。OFF の間はファイルを監視・読み込みしません。
 - **オーバーレイ設定** — フェードアウト時間（既定 1.4 秒）、表示位置のドラッグ調整と保存、画面下部中央へのリセット、手動レイヤー切替、F13〜F19 のレイヤーフォールバック、HID デバイス別レイアウト。
 - **プライバシー重視** — キー入力の内容をディスクに保存せず、ネットワーク送信も行いません。
-- **白黒基調の UI** — アイコンは黒い角丸スクエアにレインボーグラデーションのリングと、キーキャップをレンズでのぞく KeyLens のグリフ。メニューバー・権限案内・設定ウィンドウはライト／ダーク両対応のモノクロ基調で、レインボーはアイコン／ロゴのアクセントに限定しています。
+- **白黒基調の UI** — アイコンはダーク基調の角丸スクエアにレインボーグラデーションのリング、背景のキーボードグリッド越しにガラスレンズでキーキャップを光学的に拡大・屈折して映す KeyLens のモチーフ。メニューバー・権限案内・設定ウィンドウはライト／ダーク両対応のモノクロ基調で、レインボーはアイコン／ロゴのアクセントに限定しています。
 
 ## 必要要件
 
@@ -359,7 +359,7 @@ gh release create v1.0.0 \
 
 ### アイコンとブランディング
 
-- アプリアイコン: `Resources/KeyLens.icns`、元データ `Resources/KeyLensIcon-1024.png`、SVG ソース [`Resources/IconSources/KeyLensIcon.svg`](Resources/IconSources/KeyLensIcon.svg)
+- アプリアイコン: `Resources/KeyLens.icns`、元データ `Resources/KeyLensIcon-1024.png`、SVG ソース [`Resources/IconSources/KeyLensIcon.svg`](Resources/IconSources/KeyLensIcon.svg)（サイズ確認シート: [`docs/screenshots/keylens-icon-sizes.png`](docs/screenshots/keylens-icon-sizes.png)）
 - メニューバー用テンプレート画像: [`Resources/IconSources/KeyLensMenuBarIconTemplate.svg`](Resources/IconSources/KeyLensMenuBarIconTemplate.svg) から生成した PNG（`Sources/KeyLensCore/Resources/Branding/`）
 - 再生成: `./scripts/make-icon.sh`（`rsvg-convert`、`sips`、`iconutil` を使用）
 - `scripts/Info.plist` の `CFBundleIconFile` / `CFBundleIconName` は `KeyLens` を指定しています。
