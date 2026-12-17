@@ -41,12 +41,25 @@ final class BrandingRenderTests: XCTestCase {
         let corner = try XCTUnwrap(srgb(rep.colorAt(x: 4, y: 4)))
         XCTAssertLessThan(corner.alpha, 0.05)
 
-        // Dark obsidian interior outside the magnifying lens.
+        // Calm obsidian negative space above, below, and outside the magnifying lens (no cluttered background grid).
+        let topNegativeSpace = try XCTUnwrap(srgb(rep.colorAt(x: 512, y: 160)))
+        XCTAssertGreaterThan(topNegativeSpace.alpha, 0.95)
+        XCTAssertLessThan(max(topNegativeSpace.red, topNegativeSpace.green, topNegativeSpace.blue), 0.12)
+        let bottomNegativeSpace = try XCTUnwrap(srgb(rep.colorAt(x: 456, y: 800)))
+        XCTAssertLessThan(max(bottomNegativeSpace.red, bottomNegativeSpace.green, bottomNegativeSpace.blue), 0.10)
         let topRightInterior = try XCTUnwrap(srgb(rep.colorAt(x: 780, y: 180)))
         XCTAssertGreaterThan(topRightInterior.alpha, 0.95)
         XCTAssertLessThan(max(topRightInterior.red, topRightInterior.green, topRightInterior.blue), 0.12)
         let outsideGlyph = try XCTUnwrap(srgb(rep.colorAt(x: 835, y: 512)))
         XCTAssertLessThan(max(outsideGlyph.red, outsideGlyph.green, outsideGlyph.blue), 0.12)
+
+        // Subtle abstract scale-reference key flanking the lens on the home-row axis.
+        let flankingKeyEdge = try XCTUnwrap(srgb(rep.colorAt(x: 713, y: 448)))
+        XCTAssertGreaterThan(
+            flankingKeyEdge.luminance,
+            outsideGlyph.luminance + 0.08,
+            "abstract flanking home-row key should provide subtle scale contrast outside the lens"
+        )
 
         // Rainbow conic ring at the outer rounded-square border.
         let ring = try XCTUnwrap(srgb(rep.colorAt(x: 512, y: 74)))
