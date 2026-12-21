@@ -37,13 +37,19 @@ final class AppModelTests: XCTestCase {
         return model
     }
 
-    private func keyEvent(usage: UInt32, isDown: Bool, device: HIDDeviceInfo = .builtInMagicKeyboard) -> KeyboardHIDEvent {
+    private func keyEvent(
+        usage: UInt32,
+        isDown: Bool,
+        device: HIDDeviceInfo = .builtInMagicKeyboard,
+        isRepeat: Bool = false
+    ) -> KeyboardHIDEvent {
         KeyboardHIDEvent(
             device: device,
             usagePage: 0x07,
             usage: usage,
             value: isDown ? 1 : 0,
-            isDown: isDown
+            isDown: isDown,
+            isRepeat: isRepeat
         )
     }
 
@@ -778,4 +784,379 @@ final class AppModelTests: XCTestCase {
       ]
     }
     """
+}
+
+extension AppModelTests {
+    private func vialLayerKeymapBuffer(
+        layers: Int,
+        values: [UInt16]
+    ) -> [UInt8] {
+        var buffer: [UInt8] = []
+        buffer.reserveCapacity(values.count * 2)
+        for value in values {
+            buffer.append(UInt8((value >> 8) & 0xFF))
+            buffer.append(UInt8(value & 0xFF))
+        }
+        return buffer
+    }
+
+    func testHiddenCornixLongPressLayerKeyWakesOverlayAndReturnsToBase() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let scheduler = ManualFadeScheduler()
+        let transport = MockRawHIDTransport()
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: scheduler,
+            transport: transport,
+            vialEnabled: true
+        )
+        defer { model.stop() }
+        model.layoutSelection = .cornixLP42
+
+        let layers = 3
+        let rows = 8
+        let cols = 7
+        var values = [UInt16](repeating: 0, count: layers * rows * cols)
+        func set(_ layer: Int, _ row: Int, _ col: Int, _ value: UInt16) {
+            values[(layer * rows * cols) + (row * cols) + col] = value
+        }
+        set(0, 7, 5, 0x412C) // LT(1, KC_SPC) on RT0 (real Cornix LP fallback layer key)
+        set(0, 7, 3, 0x4228) // LT(2, KC_ENT) on RT2
+        set(0, 0, 1, 0x0014) // KC_Q
+        set(0, 5, 5, 0x000E) // KC_K
+        set(1, 0, 1, 0x001E) // KC_1
+        set(1, 5, 5, 0x0050) // KC_LEFT
+        set(1, 7, 5, 0x0001) // KC_TRNS -> LT(1, KC_SPC) remains the hold source
+        set(2, 0, 1, 0x021E) // LSFT(KC_1) -> !
+        set(2, 5, 5, 0x0052) // KC_UP
+        let keymapBuffer = vialLayerKeymapBuffer(layers: layers, values: values)
+
+        var matrixPositions: [MatrixPosition] = []
+        transport.handler = { request in
+            switch request[0] {
+            case 0xFE where request[1] == 0x05:
+                return .success(self.vialUnlockedStatus())
+            case 0x11:
+                return .success([0x11, UInt8(layers)] + [UInt8](repeating: 0, count: 30))
+            case 0x12:
+                return .success(self.vialKeymapChunk(keymapBuffer, request: request))
+            case 0x02 where request[1] == 0x03:
+                return .success(self.vialMatrixReport(matrixPositions))
+            default:
+                return .failure(.malformedResponse)
+            }
+        }
+
+        model.start()
+        transport.simulateConnect(.cornixLP)
+        let loaded = await waitUntil(timeout: 2.0) {
+            model.rawHIDConnected
+                && model.layerCount == 3
+                && model.vialSourceText == "Raw HID（Vial 実機から取得）"
+        }
+        XCTAssertTrue(loaded)
+        // No standard HID event has occurred: the overlay is hidden, yet Raw
+        // HID matrix polling must stay active so a layer-only key press can wake it.
+        XCTAssertFalse(model.isOverlayShown)
+        XCTAssertTrue(model.rawHIDService.isPollingActive)
+        XCTAssertEqual(model.layerStatus.index, 0)
+
+        let lt1 = MatrixPosition(row: 7, col: 5)
+        let lt2 = MatrixPosition(row: 7, col: 3)
+        matrixPositions = [lt1]
+        let layer1 = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 1
+                && model.layerStatus.source == .rawHID
+                && model.isOverlayShown
+                && model.keyPresentation(for: "R10")?.mainLabel == "←"
+        }
+        XCTAssertTrue(layer1, "holding LT(1, KC_SPC) alone must show layer 1 while pressed")
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "1")
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isPressed, true)
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isLayerActiveSource, true)
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.layerTarget, 1)
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.sublabel, "L1")
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.mainLabel, "Space")
+
+        // Multiple held layer keys: QMK resolves the highest active layer.
+        matrixPositions = [lt1, lt2]
+        let layer2 = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 2
+                && model.keyPresentation(for: "R10")?.mainLabel == "↑"
+        }
+        XCTAssertTrue(layer2, "simultaneous LT(1) + LT(2) must show layer 2")
+        XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "!")
+        XCTAssertEqual(model.keyPresentation(for: "RT2")?.isLayerActiveSource, true)
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isLayerActiveSource, true)
+
+        // Releasing LT(2) returns to the still-held LT(1), not straight to base.
+        matrixPositions = [lt1]
+        let backToLayer1 = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 1
+                && model.keyPresentation(for: "R10")?.mainLabel == "←"
+        }
+        XCTAssertTrue(backToLayer1)
+
+        // Releasing the last layer key returns to base and fades out normally.
+        matrixPositions = []
+        let base = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 0
+                && model.layerStatus.source == .base
+                && model.keyPresentation(for: "R10")?.mainLabel == "K"
+        }
+        XCTAssertTrue(base)
+        XCTAssertGreaterThan(scheduler.pendingCount, 0, "release should schedule the normal fade-out")
+        scheduler.fireAll()
+        XCTAssertFalse(model.isOverlayShown)
+    }
+
+    func testStandardHIDKeyRepeatDuplicateDownAndStuckKeyRecovery() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let scheduler = ManualFadeScheduler()
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: scheduler)
+        defer { model.stop() }
+        model.layoutSelection = .magicKeyboardJIS
+        model.start()
+
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: true)) // left_shift
+        XCTAssertEqual(model.keyPresentation(for: "lshift")?.isPressed, true)
+        XCTAssertEqual(model.keyPresentation(for: "2")?.mainLabel, "\"")
+
+        // Key repeat / duplicate down reports for an already-held key must not
+        // inflate a refcount that one key-up cannot clear.
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: true, isRepeat: true))
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: true))
+        XCTAssertEqual(model.keyPresentation(for: "lshift")?.isPressed, true)
+        XCTAssertEqual(model.keyPresentation(for: "2")?.mainLabel, "\"")
+
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: false))
+        XCTAssertEqual(model.keyPresentation(for: "lshift")?.isPressed, false)
+        XCTAssertEqual(model.keyPresentation(for: "2")?.mainLabel, "2")
+        XCTAssertEqual(scheduler.pendingCount, 1)
+        scheduler.fireAll()
+        XCTAssertFalse(model.isOverlayShown)
+
+        // Two physical keyboards holding the same usage both release independently.
+        let secondKeyboard = HIDDeviceInfo(
+            vendorID: 0x05AC,
+            productID: 0x0267,
+            productName: "Magic Keyboard",
+            transport: "USB"
+        )
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: true, device: .builtInMagicKeyboard))
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: true, device: secondKeyboard))
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: false, device: .builtInMagicKeyboard))
+        XCTAssertEqual(model.keyPresentation(for: "lshift")?.isPressed, true, "second keyboard still holds Shift")
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: false, device: secondKeyboard))
+        XCTAssertEqual(model.keyPresentation(for: "lshift")?.isPressed, false)
+        XCTAssertFalse(model.keyPresentation(for: "2")?.mainLabel == "\"")
+        scheduler.fireAll()
+
+        // A key-up without a matching tracked key-down still recovers cleanly.
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: true))
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: false))
+        monitor.onEvent?(keyEvent(usage: 0xE1, isDown: false))
+        XCTAssertEqual(model.keyPresentation(for: "lshift")?.isPressed, false)
+        XCTAssertFalse(model.keyPresentation(for: "2")?.mainLabel == "\"")
+    }
+
+    func testGenericCustomLayoutTogglesOneShotAndManualLayers() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KeyLensLayerOps-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("layers.json")
+        let json = """
+        {
+          "schemaVersion": 1,
+          "presetId": "custom",
+          "name": "Layer ops",
+          "description": "test",
+          "keys": [
+            { "id": "k0", "x": 0, "y": 0, "w": 1, "h": 1, "defaultCode": "TG(1)", "hidUsage": 104 },
+            { "id": "k1", "x": 1, "y": 0, "w": 1, "h": 1, "defaultCode": "a" },
+            { "id": "k2", "x": 2, "y": 0, "w": 1, "h": 1, "defaultCode": "b" },
+            { "id": "k3", "x": 3, "y": 0, "w": 1, "h": 1, "defaultCode": "OSL(2)", "hidUsage": 105 }
+          ],
+          "layers": [
+            { "name": "Base", "keys": { "k0": "TG(1)", "k1": "a", "k2": "b", "k3": "OSL(2)" } },
+            { "name": "L1", "keys": { "k1": "Copy", "k2": "Paste" } },
+            { "name": "L2", "keys": { "k1": "One", "k2": "Two" } }
+          ]
+        }
+        """
+        try Data(json.utf8).write(to: url)
+        let monitor = NoopKeyboardMonitor()
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: ManualFadeScheduler())
+        defer { model.stop() }
+        model.start()
+        try model.loadCustomLayout(from: url)
+        XCTAssertEqual(model.layerStatus.index, 0)
+        XCTAssertEqual(model.keyPresentation(for: "k1")?.mainLabel, "A")
+
+        // TG(1): pressing toggles layer 1 and releasing keeps it active.
+        monitor.onEvent?(keyEvent(usage: 0x68, isDown: true))
+        XCTAssertEqual(model.layerStatus.index, 1)
+        XCTAssertEqual(model.keyPresentation(for: "k1")?.mainLabel, "Copy")
+        monitor.onEvent?(keyEvent(usage: 0x68, isDown: false))
+        XCTAssertEqual(model.layerStatus.index, 1)
+        XCTAssertEqual(model.keyPresentation(for: "k1")?.mainLabel, "Copy")
+
+        // OSL(2): held shows layer 2; releasing one-shot keeps it until next key.
+        monitor.onEvent?(keyEvent(usage: 0x69, isDown: true))
+        XCTAssertEqual(model.layerStatus.index, 2)
+        XCTAssertEqual(model.keyPresentation(for: "k1")?.mainLabel, "One")
+        monitor.onEvent?(keyEvent(usage: 0x69, isDown: false))
+        XCTAssertEqual(model.layerStatus.index, 2)
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: true))
+        XCTAssertEqual(model.layerStatus.index, 2, "one-shot layer applies while the next key is held")
+        XCTAssertEqual(model.keyPresentation(for: "k1")?.mainLabel, "One")
+        monitor.onEvent?(keyEvent(usage: 0x04, isDown: false))
+        XCTAssertEqual(model.layerStatus.index, 1, "releasing the next key consumes the one-shot layer; TG(1) remains")
+        XCTAssertEqual(model.keyPresentation(for: "k1")?.mainLabel, "Copy")
+
+        // TG(1) again turns layer 1 off.
+        monitor.onEvent?(keyEvent(usage: 0x68, isDown: true))
+        XCTAssertEqual(model.layerStatus.index, 0)
+        monitor.onEvent?(keyEvent(usage: 0x68, isDown: false))
+        XCTAssertEqual(model.layerStatus.index, 0)
+        XCTAssertEqual(model.keyPresentation(for: "k1")?.mainLabel, "A")
+
+        // Manual layer selection still works independently of the toggle state.
+        model.selectManualLayer(2)
+        XCTAssertEqual(model.layerStatus.index, 2)
+        XCTAssertEqual(model.keyPresentation(for: "k1")?.mainLabel, "One")
+    }
+}
+
+extension AppModelTests {
+    func testRawHIDMatrixDrivesToggleAndOneShotLayerKeys() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let scheduler = ManualFadeScheduler()
+        let transport = MockRawHIDTransport()
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: scheduler,
+            transport: transport,
+            vialEnabled: true
+        )
+        defer { model.stop() }
+        model.layoutSelection = .cornixLP42
+
+        let layers = 3
+        let rows = 8
+        let cols = 7
+        var values = [UInt16](repeating: 0, count: layers * rows * cols)
+        func set(_ layer: Int, _ row: Int, _ col: Int, _ value: UInt16) {
+            values[(layer * rows * cols) + (row * cols) + col] = value
+        }
+        set(0, 0, 0, 0x5261) // TG(1)
+        set(0, 0, 1, 0x5282) // OSL(2)
+        set(0, 0, 2, 0x0004) // KC_A
+        set(1, 0, 0, 0x0001) // KC_TRNS -> TG(1) remains the toggle key on layer 1
+        set(1, 0, 1, 0x5282) // OSL(2) remains available on layer 1
+        set(1, 0, 2, 0x001E) // KC_1
+        set(2, 0, 2, 0x0020) // KC_3
+        let keymapBuffer = vialLayerKeymapBuffer(layers: layers, values: values)
+
+        var matrixPositions: [MatrixPosition] = []
+        transport.handler = { request in
+            switch request[0] {
+            case 0xFE where request[1] == 0x05:
+                return .success(self.vialUnlockedStatus())
+            case 0x11:
+                return .success([0x11, UInt8(layers)] + [UInt8](repeating: 0, count: 30))
+            case 0x12:
+                return .success(self.vialKeymapChunk(keymapBuffer, request: request))
+            case 0x02 where request[1] == 0x03:
+                return .success(self.vialMatrixReport(matrixPositions))
+            default:
+                return .failure(.malformedResponse)
+            }
+        }
+
+        model.start()
+        transport.simulateConnect(.cornixLP)
+        let loaded = await waitUntil(timeout: 2.0) {
+            model.rawHIDConnected
+                && model.layerCount == 3
+                && model.vialSourceText == "Raw HID（Vial 実機から取得）"
+        }
+        XCTAssertTrue(loaded)
+        XCTAssertFalse(model.isOverlayShown)
+
+        let tg = MatrixPosition(row: 0, col: 0)
+        let osl = MatrixPosition(row: 0, col: 1)
+        let keyA = MatrixPosition(row: 0, col: 2)
+
+        // TG(1) wake/switch: release keeps layer 1 latched.
+        matrixPositions = [tg]
+        let toggledOn = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 1
+                && model.isOverlayShown
+                && model.keyPresentation(for: "L00")?.isPressed == true
+        }
+        XCTAssertTrue(toggledOn)
+        XCTAssertEqual(model.keyPresentation(for: "L02")?.mainLabel, "1")
+        matrixPositions = []
+        let stillLatched = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 1
+                && model.keyPresentation(for: "L00")?.isPressed == false
+        }
+        XCTAssertTrue(stillLatched)
+
+        // OSL(2) hold/release shows layer 2 via one-shot; next key consumes it.
+        matrixPositions = [osl]
+        let oslHeld = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 2
+                && model.keyPresentation(for: "L01")?.isPressed == true
+        }
+        XCTAssertTrue(oslHeld)
+        matrixPositions = []
+        let oslLatched = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 2
+                && model.keyPresentation(for: "L01")?.isPressed == false
+        }
+        XCTAssertTrue(oslLatched)
+
+        matrixPositions = [keyA]
+        let consumedHeld = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 2
+                && model.keyPresentation(for: "L02")?.mainLabel == "3"
+                && model.keyPresentation(for: "L02")?.isPressed == true
+        }
+        XCTAssertTrue(consumedHeld, "next key is resolved on the one-shot layer while held")
+        matrixPositions = []
+        let consumedReleased = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 1
+                && model.keyPresentation(for: "L02")?.isPressed == false
+        }
+        XCTAssertTrue(consumedReleased)
+        XCTAssertEqual(model.keyPresentation(for: "L02")?.mainLabel, "1")
+
+        // TG(1) again returns to base.
+        matrixPositions = [tg]
+        let toggledOff = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 0
+                && model.keyPresentation(for: "L00")?.isPressed == true
+        }
+        XCTAssertTrue(toggledOff)
+        matrixPositions = []
+        let base = await waitUntil(timeout: 1.5) {
+            model.layerStatus.index == 0
+                && model.keyPresentation(for: "L00")?.isPressed == false
+                && model.keyPresentation(for: "L02")?.mainLabel == "A"
+        }
+        XCTAssertTrue(base)
+    }
 }

@@ -448,3 +448,111 @@ final class PresetTests: XCTestCase {
         return nil
     }
 }
+
+extension PresetTests {
+    func testCornixAllKeysRenderAtUniformKeycapSizeWithAccurateThumbRotation() throws {
+        let cornix = try XCTUnwrap(presets[.cornixLP42])
+        let geometry = LayoutGeometry(keys: cornix.keys)
+        let expectedSize = CGSize(
+            width: LayoutGeometry.defaultUnitSize - 2 * LayoutGeometry.keyInsetRatio * LayoutGeometry.defaultUnitSize,
+            height: LayoutGeometry.defaultUnitSize - 2 * LayoutGeometry.keyInsetRatio * LayoutGeometry.defaultUnitSize
+        )
+        var referenceArea: CGFloat?
+        let rotatedIDs: Set<String> = ["LT1", "LT2", "RT0", "RT1"]
+
+        for key in cornix.keys {
+            // Every key, including the rotated thumb cluster, has the same
+            // unrotated keycap dimensions.
+            let keycapFrame = geometry.keycapFramePoints(for: key)
+            XCTAssertEqual(keycapFrame.width, expectedSize.width, accuracy: 0.0001, "\(key.id) width")
+            XCTAssertEqual(keycapFrame.height, expectedSize.height, accuracy: 0.0001, "\(key.id) height")
+
+            let metrics = geometry.keyCapRenderMetrics(for: key)
+            XCTAssertEqual(metrics.unrotatedSize.width, expectedSize.width, accuracy: 0.0001, "\(key.id) render width")
+            XCTAssertEqual(metrics.unrotatedSize.height, expectedSize.height, accuracy: 0.0001, "\(key.id) render height")
+
+            let bbox = geometry.rotatedKeycapFramePoints(for: key)
+            XCTAssertEqual(bbox.size.width, metrics.rotatedSize.width, accuracy: 0.0001)
+            XCTAssertEqual(bbox.size.height, metrics.rotatedSize.height, accuracy: 0.0001)
+
+            // Rotation does not move the key's center for the centered Cornix pivots.
+            let oldCell = geometry.cellFramePoints(for: key)
+            let renderCenter = geometry.rotatedKeycapCenterPoints(for: key)
+            XCTAssertEqual(renderCenter.x, oldCell.midX, accuracy: 0.0001, "\(key.id) center x")
+            XCTAssertEqual(renderCenter.y, oldCell.midY, accuracy: 0.0001, "\(key.id) center y")
+
+            let radians = key.r * .pi / 180
+            let expectedBBoxSide = expectedSize.width * CGFloat(abs(cos(radians)) + abs(sin(radians)))
+            let expectedWidth = abs(sin(radians)) < 1e-9 ? expectedSize.width : expectedBBoxSide
+            if rotatedIDs.contains(key.id) {
+                XCTAssertNotEqual(key.r, 0, "\(key.id) must remain rotated")
+                // Same keycap size means the bounding box grows exactly by the
+                // rotation projection rather than the keycap being resized.
+                XCTAssertEqual(metrics.rotatedSize.width, expectedBBoxSide, accuracy: 0.01, "\(key.id) rotated bbox width")
+                XCTAssertEqual(metrics.rotatedSize.height, expectedBBoxSide, accuracy: 0.01, "\(key.id) rotated bbox height")
+            } else {
+                XCTAssertEqual(metrics.rotatedSize.width, expectedSize.width, accuracy: 0.0001, "\(key.id) unrotated width")
+                XCTAssertEqual(metrics.rotatedSize.height, expectedSize.height, accuracy: 0.0001, "\(key.id) unrotated height")
+                XCTAssertEqual(expectedWidth, expectedSize.width, accuracy: 0.0001)
+            }
+
+            // The explicit rotated shape path fills its axis-aligned bounding box
+            // and preserves the keycap area (no bbox-based enlargement).
+            let cornerRadius = min(LayoutGeometry.defaultUnitSize * 0.17, expectedSize.width * 0.26)
+            let shape = KeyCapShape(metrics: metrics, cornerRadius: cornerRadius)
+            let pathRect = CGRect(origin: .zero, size: metrics.rotatedSize)
+            let path = shape.path(in: pathRect)
+            XCTAssertFalse(path.isEmpty, "\(key.id) path empty")
+            let pathBounds = path.boundingRect
+            XCTAssertEqual(pathBounds.minX, pathRect.minX, accuracy: 0.01, "\(key.id) path minX")
+            XCTAssertEqual(pathBounds.minY, pathRect.minY, accuracy: 0.01, "\(key.id) path minY")
+            XCTAssertEqual(pathBounds.width, pathRect.width, accuracy: 0.01, "\(key.id) path width")
+            XCTAssertEqual(pathBounds.height, pathRect.height, accuracy: 0.02, "\(key.id) path height")
+
+            let area = sampledArea(of: path, in: pathRect, step: 1.0)
+            if let referenceArea {
+                XCTAssertEqual(area, referenceArea, accuracy: max(40, referenceArea * 0.04), "\(key.id) rendered keycap area")
+            } else {
+                referenceArea = area
+            }
+        }
+
+        // Explicitly confirm the rotated thumb paths are actually rotated (the
+        // old bug rendered them as axis-aligned enlarged bounding boxes).
+        let lt2 = try XCTUnwrap(cornix.key(id: "LT2"))
+        let lt2Metrics = geometry.keyCapRenderMetrics(for: lt2)
+        let lt2Shape = KeyCapShape(
+            metrics: lt2Metrics,
+            cornerRadius: min(LayoutGeometry.defaultUnitSize * 0.17, expectedSize.width * 0.26)
+        )
+        let lt2Path = lt2Shape.path(in: CGRect(origin: .zero, size: lt2Metrics.rotatedSize))
+        let center = CGPoint(x: lt2Metrics.rotatedSize.width / 2, y: lt2Metrics.rotatedSize.height / 2)
+        XCTAssertTrue(lt2Path.contains(center))
+        // A point near the unrotated square's corner is outside once rotated 16°,
+        // while it would be inside an axis-aligned enlarged keycap.
+        let unrotatedCornerProbe = CGPoint(
+            x: center.x + lt2Metrics.unrotatedSize.width / 2 - 3,
+            y: center.y - lt2Metrics.unrotatedSize.height / 2 + 3
+        )
+        XCTAssertFalse(lt2Path.contains(unrotatedCornerProbe), "LT2 must be drawn rotated, not as an enlarged axis-aligned square")
+        let rotatedCornerProbe = CGPoint(
+            x: center.x + lt2Metrics.unrotatedSize.width / 2 - 5,
+            y: center.y - 5
+        )
+        XCTAssertTrue(lt2Path.contains(rotatedCornerProbe), "rotated keycap interior should stay filled")
+    }
+
+    private func sampledArea(of path: Path, in rect: CGRect, step: CGFloat) -> CGFloat {
+        var inside = 0
+        var y = rect.minY + step / 2
+        while y < rect.maxY {
+            var x = rect.minX + step / 2
+            while x < rect.maxX {
+                if path.contains(CGPoint(x: x, y: y)) { inside += 1 }
+                x += step
+            }
+            y += step
+        }
+        return CGFloat(inside) * step * step
+    }
+}

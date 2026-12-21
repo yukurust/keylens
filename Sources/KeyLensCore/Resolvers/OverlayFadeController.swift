@@ -40,14 +40,13 @@ public final class TaskFadeTimerScheduler: FadeTimerScheduling {
     }
 }
 
-/// Controls fade-in/fade-out timing and Raw HID polling eligibility.
+/// Controls fade-in/fade-out timing and overlay-visibility polling eligibility.
 ///
 /// - Any key down makes the overlay visible immediately.
 /// - While at least one key is held, no fade timer runs.
 /// - When the last key is released (and position adjustment is not forcing the panel),
 ///   a fade-out timer is scheduled after `delay`.
-/// - When the timer fires, the overlay becomes hidden and Raw HID polling stops
-///   (including during the visual fade-out animation).
+/// - When the timer fires, the overlay becomes hidden.
 @MainActor
 public final class OverlayFadeController {
     public enum Phase: Equatable, Sendable {
@@ -78,8 +77,9 @@ public final class OverlayFadeController {
 
     public var isOverlayVisible: Bool { phase == .visible }
 
-    /// Raw HID polling runs only while the overlay is actively displayed. Once the
-    /// fade-out timer fires and phase becomes `.hidden`, polling stops immediately.
+    /// Visibility signal for callers that want to poll only while visible.
+    /// AppModel intentionally keeps Raw HID matrix polling active while hidden
+    /// so layer-only keys can wake the overlay.
     public var shouldPollRawHID: Bool { phase == .visible }
 
     public var isPressed: Bool { !pressedKeys.isEmpty }

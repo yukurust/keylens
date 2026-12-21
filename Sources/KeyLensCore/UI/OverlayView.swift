@@ -20,24 +20,67 @@ public struct JISEnterShape: Shape {
     }
 }
 
+/// Rounded keycap outline rotated around its layout pivot. The shape is drawn
+/// inside its axis-aligned bounding box so Liquid Glass receives the true
+/// rotated outline of a uniform-size keycap instead of an enlarged,
+/// axis-aligned view transform. This keeps every 1u key (including the rotated
+/// Cornix LP thumb keys) the same physical size.
+public struct KeyCapShape: Shape {
+    public let metrics: LayoutGeometry.KeyCapRenderMetrics
+    public let cornerRadius: CGFloat
+
+    public init(metrics: LayoutGeometry.KeyCapRenderMetrics, cornerRadius: CGFloat) {
+        self.metrics = metrics
+        self.cornerRadius = cornerRadius
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        let unrotated = CGRect(origin: .zero, size: metrics.unrotatedSize)
+        let base = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).path(in: unrotated)
+        let source = metrics.rotatedLocalBounds
+        guard source.width > 0, source.height > 0, rect.width > 0, rect.height > 0 else {
+            return Path()
+        }
+        let radians = metrics.rotationDegrees * .pi / 180
+        let c = CGFloat(cos(radians))
+        let s = CGFloat(sin(radians))
+        let pivot = metrics.pivot
+        let sx = rect.width / source.width
+        let sy = rect.height / source.height
+        // Rotate around the keycap-local pivot, then fit the rotated local
+        // bounds into `rect`.
+        let transform = CGAffineTransform(
+            a: sx * c,
+            b: sy * s,
+            c: -sx * s,
+            d: sy * c,
+            tx: sx * ((1 - c) * pivot.x + s * pivot.y - source.minX) + rect.minX,
+            ty: sy * (-s * pivot.x + (1 - c) * pivot.y - source.minY) + rect.minY
+        )
+        return base.applying(transform)
+    }
+}
+
 /// One floating glass keycap. The outer panel has no background or border; only
 /// individual key shapes receive `.glassEffect(_:in:)`.
 struct KeyCapView: View {
     let key: KeyDefinition
     let presentation: KeyPresentation
-    let frame: CGRect
+    let metrics: LayoutGeometry.KeyCapRenderMetrics
     let center: CGPoint
-    let rotationAnchor: CGPoint
     let unitSize: CGFloat
 
     private var cornerRadius: CGFloat {
-        min(unitSize * 0.17, min(frame.width, frame.height) * 0.26)
+        min(
+            unitSize * 0.17,
+            min(metrics.unrotatedSize.width, metrics.unrotatedSize.height) * 0.26
+        )
     }
 
     private var keyShape: AnyShape {
         switch key.shape {
         case .rect:
-            return AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            return AnyShape(KeyCapShape(metrics: metrics, cornerRadius: cornerRadius))
         case .jisEnter:
             return AnyShape(JISEnterShape())
         }
@@ -53,12 +96,6 @@ struct KeyCapView: View {
         return Glass.regular
     }
 
-    private var keyScale: CGFloat {
-        if presentation.isLayerActiveSource { return 1.045 }
-        if presentation.isPressed { return 0.955 }
-        return 1.0
-    }
-
     private var mainFontSize: CGFloat {
         let heightFactor: CGFloat = key.h < 0.75 ? 0.25 : 0.31
         let length = presentation.mainLabel.count
@@ -71,7 +108,7 @@ struct KeyCapView: View {
     }
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .topLeading) {
             VStack(spacing: max(1, unitSize * 0.025)) {
                 Spacer(minLength: 0)
                 Text(presentation.mainLabel)
@@ -97,15 +134,22 @@ struct KeyCapView: View {
             .padding(.horizontal, 2)
             .padding(.vertical, 1)
             .offset(
-                x: key.shape == .jisEnter ? frame.width * 0.085 : 0,
-                y: key.shape == .jisEnter ? frame.height * 0.25 : 0
+                x: key.shape == .jisEnter ? metrics.unrotatedSize.width * 0.085 : 0,
+                y: key.shape == .jisEnter ? metrics.unrotatedSize.height * 0.25 : 0
             )
+            .frame(width: metrics.unrotatedSize.width, height: metrics.unrotatedSize.height)
+            .rotationEffect(
+                .degrees(metrics.rotationDegrees),
+                anchor: UnitPoint(
+                    x: metrics.unrotatedSize.width > 0 ? metrics.pivot.x / metrics.unrotatedSize.width : 0.5,
+                    y: metrics.unrotatedSize.height > 0 ? metrics.pivot.y / metrics.unrotatedSize.height : 0.5
+                )
+            )
+            .offset(x: -metrics.rotatedLocalBounds.minX, y: -metrics.rotatedLocalBounds.minY)
         }
-        .frame(width: frame.width, height: frame.height)
+        .frame(width: metrics.rotatedSize.width, height: metrics.rotatedSize.height, alignment: .topLeading)
         .contentShape(keyShape)
         .glassEffect(glass, in: keyShape)
-        .scaleEffect(keyScale)
-        .rotationEffect(.degrees(key.r), anchor: UnitPoint(x: rotationAnchor.x, y: rotationAnchor.y))
         .position(x: center.x, y: center.y)
         .animation(.spring(response: 0.2, dampingFraction: 0.78), value: presentation.isPressed)
         .animation(.easeOut(duration: 0.18), value: presentation.isLayerActiveSource)
@@ -146,15 +190,14 @@ public struct KeyboardOverlayView: View {
                 ForEach(preset.keys, id: \.id) { key in
                     let presentation = presentationsByID[key.id]
                         ?? KeyPresentation(keyID: key.id, mainLabel: key.defaultCode.replacingOccurrences(of: "KC_", with: ""))
-                    let frame = geometry.keycapFramePoints(for: key)
-                    let center = geometry.centerPoints(for: key)
-                    let anchor = geometry.rotationAnchor(for: key)
+                    let metrics = geometry.keyCapRenderMetrics(for: key)
+                    let frame = geometry.rotatedKeycapFramePoints(for: key)
+                    let center = CGPoint(x: frame.midX, y: frame.midY)
                     KeyCapView(
                         key: key,
                         presentation: presentation,
-                        frame: frame,
+                        metrics: metrics,
                         center: center,
-                        rotationAnchor: anchor,
                         unitSize: geometry.unitSize
                     )
                 }

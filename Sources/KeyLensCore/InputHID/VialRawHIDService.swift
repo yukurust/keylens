@@ -31,7 +31,9 @@ public enum VialLockState: Equatable, Sendable {
 /// and Vial's lock state is observed so keymap/matrix access resumes after the
 /// user unlocks the device (Headmouse prompts the A + S combo).
 ///
-/// Polling runs only while the overlay is actively displayed; fade-out stops it.
+/// AppModel keeps matrix polling active while the Vial session is usable so a
+/// layer-only key (MO/LT/OSL/TT) can wake the overlay. Callers that explicitly
+/// pass `setPollingActive(false)` still stop polling immediately.
 @MainActor
 public final class VialRawHIDService {
     public let transport: RawHIDTransporting
@@ -224,8 +226,8 @@ public final class VialRawHIDService {
         notifyDiagnostics()
     }
 
-    /// Called when overlay visibility changes. Fade-out/hidden must pass false so
-    /// polling stops and BLE battery usage is minimized.
+    /// Called by AppModel's Raw HID polling policy. Passing false stops the
+    /// matrix polling loop; setting it true resumes it when connected/unlocked.
     public func setPollingActive(_ active: Bool) {
         isPollingActive = active
         if active {

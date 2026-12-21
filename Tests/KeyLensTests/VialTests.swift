@@ -444,3 +444,170 @@ final class VialTests: XCTestCase {
         XCTAssertTrue(VialProtocol.decodeMatrixState(report: truncatedChunk, rows: 8, cols: 7).isEmpty)
     }
 }
+
+extension VialTests {
+    func testOSLTTTGTOAndDFKeycodesDecodeAndInterpretAsLayerOperations() {
+        // Vial/QMK layer operation encodings.
+        XCTAssertEqual(VialKeycodeDecoder.decode(0x5221), "MO(1)")
+        XCTAssertEqual(VialKeycodeDecoder.decode(0x5242), "DF(2)")
+        XCTAssertEqual(VialKeycodeDecoder.decode(0x5261), "TG(1)")
+        XCTAssertEqual(VialKeycodeDecoder.decode(0x5281), "OSL(1)")
+        XCTAssertEqual(VialKeycodeDecoder.decode(0x5202), "TO(2)")
+        XCTAssertEqual(VialKeycodeDecoder.decode(0x52C1), "TT(1)")
+
+        // OSL and TT act as layers while held (and are highlighted as layer sources).
+        let osl = QMKKeycodeInterpreter.presentation(for: "OSL(1)", shifted: false)
+        XCTAssertEqual(osl.mainLabel, "OSL")
+        XCTAssertEqual(osl.sublabel, "L1")
+        XCTAssertEqual(osl.layerTarget, 1)
+        XCTAssertTrue(osl.isHoldLayer)
+
+        let tt = QMKKeycodeInterpreter.presentation(for: "TT(2)", shifted: false)
+        XCTAssertEqual(tt.mainLabel, "TT")
+        XCTAssertEqual(tt.sublabel, "L2")
+        XCTAssertEqual(tt.layerTarget, 2)
+        XCTAssertTrue(tt.isHoldLayer)
+
+        // TG/TO/DF are layer operations but not hold-layer keys; TG keeps its
+        // existing "L<n>" label with no badge (mod-tap style).
+        let tg = QMKKeycodeInterpreter.presentation(for: "TG(2)", shifted: false)
+        XCTAssertEqual(tg.mainLabel, "L2")
+        XCTAssertNil(tg.sublabel)
+        XCTAssertFalse(tg.isHoldLayer)
+        XCTAssertEqual(tg.layerTarget, 2)
+
+        let to = QMKKeycodeInterpreter.parse("TO(3)")
+        XCTAssertEqual(to.kind, .to(layer: 3))
+        XCTAssertEqual(to.layerTarget, 3)
+        XCTAssertFalse(to.isHoldLayer)
+
+        let df = QMKKeycodeInterpreter.parse("DF(2)")
+        XCTAssertEqual(df.kind, .defaultLayer(layer: 2))
+        XCTAssertEqual(df.layerTarget, 2)
+        XCTAssertFalse(df.isHoldLayer)
+
+        let parsedTT = QMKKeycodeInterpreter.parse("TT(1)")
+        XCTAssertEqual(parsedTT.kind, .layerTapToggle(layer: 1))
+        let parsedOSL = QMKKeycodeInterpreter.parse("OSL(1)")
+        XCTAssertEqual(parsedOSL.kind, .oneShot(layer: 1))
+    }
+
+    func testActiveLayerIncludesOSLTTAndLatchedLayersWithHighestPriority() throws {
+        let layer0 = [
+            ["KC_A", "KC_B", "OSL(1)", "TT(2)"],
+            ["MO(3)", "KC_C", "KC_D", "KC_E"]
+        ]
+        let layer1 = [
+            ["KC_1", "KC_2", "KC_TRNS", "KC_TRNS"],
+            ["KC_TRNS", "KC_TRNS", "KC_TRNS", "KC_TRNS"]
+        ]
+        let layer2 = [
+            ["KC_4", "KC_5", "KC_TRNS", "KC_TRNS"],
+            ["KC_TRNS", "KC_TRNS", "KC_TRNS", "KC_TRNS"]
+        ]
+        let layer3 = [
+            ["KC_7", "KC_8", "KC_TRNS", "KC_TRNS"],
+            ["KC_TRNS", "KC_TRNS", "KC_TRNS", "KC_TRNS"]
+        ]
+        let keymap = try VialKeymap(layers: [layer0, layer1, layer2, layer3])
+        let resolver = VialLayerResolver(keymap: keymap)
+        let osl = MatrixPosition(row: 0, col: 2)
+        let tt = MatrixPosition(row: 0, col: 3)
+        let mo = MatrixPosition(row: 1, col: 0)
+
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [osl]), 1)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [tt]), 2)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [osl, tt]), 2)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [osl, tt, mo]), 3)
+        XCTAssertEqual(
+            resolver.layerHoldSourcePositions(heldPositions: [osl, tt], activeLayer: 2),
+            [osl, tt]
+        )
+        // Toggled/persisted layers participate in priority and key resolution.
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [], additionalLayers: [1]), 1)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [mo], additionalLayers: [1]), 3)
+        XCTAssertEqual(resolver.activeLayer(heldPositions: [osl], additionalLayers: [2]), 2)
+        // Releasing every layer key returns to base.
+        XCTAssertEqual(resolver.activeLayer(heldPositions: []), 0)
+    }
+
+    func testStatefulLayerActionsToggleSwitchDefaultOneShotAndTapToggle() throws {
+        let layer0 = [["KC_A", "KC_B"], ["KC_C", "KC_D"]]
+        let layer1 = [["KC_1", "KC_2"], ["KC_3", "KC_4"]]
+        let layer2 = [["KC_5", "KC_6"], ["KC_7", "KC_8"]]
+        let keymap = try VialKeymap(layers: [layer0, layer1, layer2])
+        let resolver = VialLayerResolver(keymap: keymap)
+
+        var state = CornixLayerState(
+            monitoringEnabled: true,
+            rawHIDConnected: true,
+            layerCount: 3
+        )
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 0)
+
+        // TG(1): latch on press, release keeps layer 1, second press releases it.
+        state.handleLayerKeyDown(id: "tg1", code: "TG(1)")
+        state.handleLayerKeyUp(id: "tg1")
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 1)
+        state.handleLayerKeyDown(id: "tg1", code: "TG(1)")
+        state.handleLayerKeyUp(id: "tg1")
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 0)
+
+        // TO(2) switches exclusively; another TO(1) replaces it.
+        state.handleLayerKeyDown(id: "to2", code: "TO(2)")
+        state.handleLayerKeyUp(id: "to2")
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 2)
+        state.handleLayerKeyDown(id: "to1", code: "TO(1)")
+        state.handleLayerKeyUp(id: "to1")
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 1)
+
+        // DF(2) changes the default layer until another DF(0).
+        state.handleLayerKeyDown(id: "df2", code: "DF(2)")
+        state.handleLayerKeyUp(id: "df2")
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 2)
+        state.handleLayerKeyDown(id: "df0", code: "DF(0)")
+        state.handleLayerKeyUp(id: "df0")
+        XCTAssertEqual(state.latchedLayers, [1])
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 1)
+
+        state.resetLayerOperations()
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 0)
+
+        // OSL(2): released without another key -> one-shot layer stays active
+        // until the next key press, which consumes it.
+        state.handleLayerKeyDown(id: "osl2", code: "OSL(2)")
+        XCTAssertEqual(state.oneShotLayers, [])
+        state.handleLayerKeyUp(id: "osl2")
+        XCTAssertEqual(state.oneShotLayers, [2])
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 2)
+        state.handleLayerKeyDown(id: "char", code: "KC_A")
+        XCTAssertEqual(state.oneShotLayers, [2], "one-shot layer stays active while the next key is held")
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 2)
+        state.handleLayerKeyUp(id: "char")
+        XCTAssertEqual(state.oneShotLayers, [])
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 0)
+
+        // TT(1): a clean tap toggles layer 1, while pressing another key while
+        // held interrupts the tap latch.
+        state.handleLayerKeyDown(id: "tt1", code: "TT(1)")
+        state.handleLayerKeyUp(id: "tt1")
+        XCTAssertEqual(state.latchedLayers, [1])
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 1)
+        state.handleLayerKeyDown(id: "tt1", code: "TT(1)")
+        state.handleLayerKeyDown(id: "char", code: "KC_A")
+        state.handleLayerKeyUp(id: "tt1")
+        XCTAssertEqual(state.latchedLayers, [1], "interrupted TT must not toggle")
+        state.handleLayerKeyDown(id: "tt1", code: "TT(1)")
+        state.handleLayerKeyUp(id: "tt1")
+        XCTAssertEqual(state.latchedLayers, [])
+
+        // Disconnect/monitoring-off clears persistent layer state.
+        state.handleLayerKeyDown(id: "tg2", code: "TG(2)")
+        state.handleLayerKeyUp(id: "tg2")
+        XCTAssertEqual(state.effectiveLayer(resolver: resolver).index, 2)
+        state.setRawHIDConnected(false)
+        XCTAssertTrue(state.latchedLayers.isEmpty)
+        XCTAssertTrue(state.oneShotLayers.isEmpty)
+        XCTAssertEqual(state.defaultLayerIndex, 0)
+    }
+}

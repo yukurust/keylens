@@ -105,14 +105,22 @@ public struct GenericLayoutResolver: Sendable {
         heldUsages: Set<UInt32>,
         fallbackLayers: [UInt32: Int],
         fallbackEnabled: Bool,
-        manualLayer: Int
+        manualLayer: Int,
+        latchedLayers: Set<Int> = [],
+        oneShotLayers: Set<Int> = [],
+        defaultLayer: Int = 0
     ) -> GenericLayerResolution {
         let count = layerCount
         let clampedManual = max(0, min(manualLayer, max(0, count - 1)))
+        let clampedDefault = max(0, min(defaultLayer, max(0, count - 1)))
+        let clampedLatched = Set(latchedLayers.map { max(0, min($0, max(0, count - 1))) })
+        let clampedOneShot = Set(oneShotLayers.map { max(0, min($0, max(0, count - 1))) })
         let heldKeyIDs = keyIDs(forHeldUsages: heldUsages)
         let keysByID = Dictionary(uniqueKeysWithValues: preset.keys.map { ($0.id, $0) })
 
-        var activeLayers: Set<Int> = [clampedManual]
+        var activeLayers: Set<Int> = Set([clampedManual, clampedDefault])
+            .union(clampedLatched)
+            .union(clampedOneShot)
         var didUseHoldLayer = false
         let maxIterations = max(4, count * 2 + 2)
         for _ in 0..<maxIterations {
@@ -132,10 +140,29 @@ public struct GenericLayoutResolver: Sendable {
         }
 
         var finalLayer = activeLayers.max() ?? clampedManual
-        var source: LayerSource = didUseHoldLayer ? .binding : (clampedManual > 0 ? .manual : .base)
+        let latchedMax = clampedLatched
+            .union(clampedOneShot)
+            .union(Set([clampedDefault]))
+            .max() ?? 0
+        let isLatchedActive = finalLayer > 0 && finalLayer >= latchedMax && finalLayer != clampedManual
+        var source: LayerSource
+        if didUseHoldLayer {
+            source = .binding
+        } else if isLatchedActive {
+            source = .binding
+        } else if clampedManual > 0 {
+            source = .manual
+        } else {
+            source = .base
+        }
 
+        // A key that explicitly binds a HID usage (for example a custom key
+        // bound to F13 acting as TG(1)/TO(1)/OSL(1)/TT(1)) is authoritative.
+        // Do not let the generic F13–F19 layer fallback override its state.
+        let explicitHIDUsages = Set(preset.keys.compactMap(\.hidUsage))
+        let eligibleFallbackLayers = fallbackLayers.filter { !explicitHIDUsages.contains($0.key) }
         if !didUseHoldLayer, finalLayer == 0, fallbackEnabled,
-           let highest = fallbackLayers.values.max() {
+           let highest = eligibleFallbackLayers.values.max() {
             let clampedFallback = max(0, min(highest, max(0, count - 1)))
             if clampedFallback > 0 {
                 finalLayer = clampedFallback

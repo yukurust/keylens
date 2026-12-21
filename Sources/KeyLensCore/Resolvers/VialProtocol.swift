@@ -238,6 +238,10 @@ public enum VialKeycodeDecoder {
         if (0x5220...0x522F).contains(value) {
             return "MO(\(Int(value - 0x5220)))"
         }
+        // QK_DEF_LAYER: 0x5240 + layer
+        if (0x5240...0x524F).contains(value) {
+            return "DF(\(Int(value - 0x5240)))"
+        }
         // QK_TOGGLE_LAYER: 0x5260 + layer
         if (0x5260...0x526F).contains(value) {
             return "TG(\(Int(value - 0x5260)))"

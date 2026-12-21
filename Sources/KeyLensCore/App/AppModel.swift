@@ -133,7 +133,9 @@ public final class AppModel: ObservableObject {
     private var hasStarted = false
     private var karabinerWatcher: KarabinerConfigWatcher?
     private var heldStandardUsages: Set<UInt32> = []
-    private var standardUsageCounts: [UInt32: Int] = [:]
+    /// Per-device held state lets key-repeat/duplicate down events be ignored
+    /// without losing a key when two physical keyboards share a usage.
+    private var standardDownDevices: [UInt32: Set<HIDDeviceInfo>] = [:]
     private var standardKarabinerTokens: [UInt32: String] = [:]
     private var cornixKarabinerTokens: [String: String] = [:]
     private var rawFadeTokens: Set<String> = []
@@ -597,17 +599,26 @@ public final class AppModel: ObservableObject {
                 inputMonitoringStatus = .granted
             }
 
-            let count = (standardUsageCounts[event.usage] ?? 0) + 1
-            standardUsageCounts[event.usage] = count
-            if count == 1 {
+            let usage = event.usage
+            let wasGloballyHeld = heldStandardUsages.contains(usage)
+            let isDuplicateDevice = standardDownDevices[usage]?.contains(event.device) ?? false
+            // Key-repeat and duplicate down reports from the same device must not
+            // increment a refcount that a single key-up cannot balance. Ignoring
+            // repeats here also prevents stuck held keys / stuck fallback layers.
+            let isNewDeviceDown = !event.isRepeat && !isDuplicateDevice
+            if isNewDeviceDown {
+                standardDownDevices[usage, default: []].insert(event.device)
+            }
+            if isNewDeviceDown, !wasGloballyHeld {
+                if activeLayoutID != .cornixLP42 {
+                    handleGenericLayerKeyDown(usage: usage)
+                }
                 heldStandardUsages.insert(event.usage)
                 fadeController.keyDown(keyID: fadeToken)
-            }
-
-            _ = cornixLayerState.handleFallbackHIDEvent(usage: event.usage, isDown: true)
-
-            if let keyCode {
-                feedStandardKarabinerPress(usage: event.usage, keyCode: keyCode, device: resolvedDevice)
+                _ = cornixLayerState.handleFallbackHIDEvent(usage: event.usage, isDown: true)
+                if let keyCode {
+                    feedStandardKarabinerPress(usage: event.usage, keyCode: keyCode, device: resolvedDevice)
+                }
             }
             refreshPresentation()
             if layoutSelection == .automatic,
@@ -619,23 +630,71 @@ public final class AppModel: ObservableObject {
                 scheduleSourceProbe(device: .builtInMagicKeyboard)
             }
         } else {
-            let existing = standardUsageCounts[event.usage] ?? 0
-            if existing <= 1 {
-                standardUsageCounts.removeValue(forKey: event.usage)
-                if heldStandardUsages.remove(event.usage) != nil {
-                    fadeController.keyUp(keyID: fadeToken)
+            let usage = event.usage
+            var didReleaseUsage = false
+            if var devices = standardDownDevices[usage] {
+                if devices.remove(event.device) != nil {
+                    if devices.isEmpty {
+                        standardDownDevices.removeValue(forKey: usage)
+                        didReleaseUsage = true
+                    } else {
+                        standardDownDevices[usage] = devices
+                    }
+                } else if devices.isEmpty {
+                    standardDownDevices.removeValue(forKey: usage)
+                    didReleaseUsage = true
                 }
-            } else {
-                standardUsageCounts[event.usage] = existing - 1
+            } else if heldStandardUsages.contains(usage) {
+                // Recover from a missed key-down (or legacy preview state) so a
+                // single key-up always releases the key.
+                didReleaseUsage = true
             }
-            _ = cornixLayerState.handleFallbackHIDEvent(usage: event.usage, isDown: false)
-            if standardKarabinerTokens[event.usage] != nil {
-                feedStandardKarabinerRelease(usage: event.usage)
-            } else if keyCode == nil {
-                // Nothing to release in Karabiner.
+            if didReleaseUsage {
+                heldStandardUsages.remove(usage)
+                fadeController.keyUp(keyID: fadeToken)
+                _ = cornixLayerState.handleFallbackHIDEvent(usage: usage, isDown: false)
+                handleGenericLayerKeyUp(usage: usage)
+                if standardKarabinerTokens[usage] != nil {
+                    feedStandardKarabinerRelease(usage: usage)
+                } else if keyCode == nil {
+                    // Nothing to release in Karabiner.
+                }
             }
             refreshPresentation()
         }
+    }
+
+    private func handleGenericLayerKeyDown(usage: UInt32) {
+        guard activeLayoutID != .cornixLP42 else { return }
+        let preset = currentPreset
+        let generic = GenericLayoutResolver(preset: preset)
+        let currentLayer = generic.resolveLayer(
+            heldUsages: heldStandardUsages,
+            fallbackLayers: cornixLayerState.heldFallbackLayers,
+            fallbackEnabled: fallbackFnLayerEnabled,
+            manualLayer: manualLayerIndex,
+            latchedLayers: cornixLayerState.latchedLayers,
+            oneShotLayers: cornixLayerState.oneShotLayers,
+            defaultLayer: cornixLayerState.defaultLayerIndex
+        ).layer
+        guard let key = preset.keys.first(where: { generic.hidUsage(for: $0) == usage }) else {
+            // Any other key press still interrupts a pending TT tap / consumes OSL.
+            cornixLayerState.handleLayerKeyDown(id: "hid-\(usage)", code: "KC_NO")
+            return
+        }
+        let code = generic.resolvedCode(for: key, layer: currentLayer)
+        cornixLayerState.handleLayerKeyDown(id: "generic-\(key.id)", code: code)
+    }
+
+    private func handleGenericLayerKeyUp(usage: UInt32) {
+        guard activeLayoutID != .cornixLP42 else { return }
+        let preset = currentPreset
+        let generic = GenericLayoutResolver(preset: preset)
+        guard let key = preset.keys.first(where: { generic.hidUsage(for: $0) == usage }) else {
+            cornixLayerState.handleLayerKeyUp(id: "hid-\(usage)")
+            return
+        }
+        cornixLayerState.handleLayerKeyUp(id: "generic-\(key.id)")
     }
 
     // MARK: - Physical source resolution (BLE report counter / direct device)
@@ -826,6 +885,27 @@ public final class AppModel: ObservableObject {
         let newlyPressed = positions.subtracting(previous)
         let released = previous.subtracting(positions)
 
+        // Resolve stateful layer keys (TG/TO/DF/OSL/TT) before changing the
+        // held-position set. New presses run first so pressing another key
+        // while TT/OSL is held interrupts its tap latch.
+        if !newlyPressed.isEmpty || !released.isEmpty {
+            let resolver = VialLayerResolver(keymap: currentCornixKeymap())
+            let currentLayer = cornixLayerState.effectiveLayer(resolver: resolver).index
+            let sortedPressed = newlyPressed.sorted {
+                $0.row != $1.row ? $0.row < $1.row : $0.col < $1.col
+            }
+            let sortedReleased = released.sorted {
+                $0.row != $1.row ? $0.row < $1.row : $0.col < $1.col
+            }
+            for position in sortedPressed {
+                let code = resolver.keycode(at: position, layer: currentLayer)
+                cornixLayerState.handleLayerKeyDown(id: rawLayerKeyID(for: position), code: code)
+            }
+            for position in sortedReleased {
+                cornixLayerState.handleLayerKeyUp(id: rawLayerKeyID(for: position))
+            }
+        }
+
         // Raw matrix keys keep the overlay alive while held and trigger fade-out after
         // the final release, covering layer-only keys that emit no standard HID output.
         for position in newlyPressed {
@@ -840,6 +920,8 @@ public final class AppModel: ObservableObject {
                 fadeController.keyUp(keyID: token)
             }
         }
+
+        cornixLayerState.updateRawMatrix(positions)
 
         // Feed Karabiner with Vial-resolved output keys for keys pressed/released.
         if karabinerIntegrationEnabled, !isPreviewMode {
@@ -868,12 +950,15 @@ public final class AppModel: ObservableObject {
             }
         }
 
-        cornixLayerState.updateRawMatrix(positions)
         refreshPresentation()
     }
 
     private func rawFadeToken(for position: MatrixPosition) -> String {
         "raw-\(position.row)-\(position.col)"
+    }
+
+    private func rawLayerKeyID(for position: MatrixPosition) -> String {
+        "raw-key-\(position.row)-\(position.col)"
     }
 
     private func releaseRawFadeTokens() {
@@ -923,11 +1008,14 @@ public final class AppModel: ObservableObject {
 
     private func updateRawHIDPolling() {
         let needsRawMatrixSourceDetection = activeLayoutID != .cornixLP42 && !hasCornixReportCounterSample
+        // Layer-only keys (MO/LT/TT/OSL) and a held layer-tap key can emit no
+        // standard HID output until they are released. Keep Raw HID matrix
+        // polling active even while the overlay is hidden so a held layer key
+        // can wake the overlay and show the target layer's keymap.
         let shouldPoll = !isPreviewMode
             && vialRawHIDEnabled
             && rawHIDConnected
             && (activeLayoutID == .cornixLP42 || needsRawMatrixSourceDetection)
-            && fadeController.shouldPollRawHID
             && !positionAdjustmentEnabled
         rawHIDService.setPollingActive(shouldPoll)
     }
@@ -1010,7 +1098,7 @@ public final class AppModel: ObservableObject {
         for usage in heldStandardUsages {
             fadeController.keyUp(keyID: "hid-\(usage)")
         }
-        standardUsageCounts.removeAll()
+        standardDownDevices.removeAll()
         heldStandardUsages.removeAll()
         standardKarabinerTokens.removeAll()
         releaseRawFadeTokens()
@@ -1018,6 +1106,7 @@ public final class AppModel: ObservableObject {
         karabinerState = KarabinerState()
         cornixLayerState.rawHeldPositions.removeAll()
         cornixLayerState.heldFallbackLayers.removeAll()
+        cornixLayerState.resetLayerOperations()
     }
 
     // MARK: - Physical source detection behind Karabiner's virtual keyboard
@@ -1183,7 +1272,10 @@ public final class AppModel: ObservableObject {
                 heldUsages: heldStandardUsages,
                 fallbackLayers: cornixLayerState.heldFallbackLayers,
                 fallbackEnabled: fallbackFnLayerEnabled,
-                manualLayer: manualLayerIndex
+                manualLayer: manualLayerIndex,
+                latchedLayers: cornixLayerState.latchedLayers,
+                oneShotLayers: cornixLayerState.oneShotLayers,
+                defaultLayer: cornixLayerState.defaultLayerIndex
             )
             if karabinerIntegrationEnabled, let kbLayer = karabinerState.variables.layerStatus {
                 newLayerStatus = kbLayer
@@ -1514,20 +1606,24 @@ public final class AppModel: ObservableObject {
         if layoutID == .cornixLP42 {
             // Cornix preview: show the base Vial layer with a few highlighted keys.
             heldStandardUsages = [0xE1, 0x1F, 0x1E] // left_shift, 2, 1
-            standardUsageCounts = [0xE1: 1, 0x1F: 1, 0x1E: 1]
+            standardDownDevices = [
+                0xE1: [.builtInMagicKeyboard],
+                0x1F: [.builtInMagicKeyboard],
+                0x1E: [.builtInMagicKeyboard]
+            ]
             previewPressedKeyIDs = ["L01", "L03", "L30", "LT1", "R70", "RT2"]
             cornixLayerState.setMonitoringEnabled(false)
         } else if layoutID == .custom {
             // The bundled example activates layer 1 through a held F13 key.
             heldStandardUsages = [0x68]
-            standardUsageCounts = [0x68: 1]
+            standardDownDevices = [0x68: [.builtInMagicKeyboard]]
             previewPressedKeyIDs = ["k00", "k01"]
             cornixLayerState.setMonitoringEnabled(false)
         } else {
             // Standard JIS/US and Magic previews: hold Shift + 2 to demonstrate
             // shifted legends and keycap highlights.
             heldStandardUsages = [0xE1, 0x1F] // left_shift, 2
-            standardUsageCounts = [0xE1: 1, 0x1F: 1]
+            standardDownDevices = [0xE1: [.builtInMagicKeyboard], 0x1F: [.builtInMagicKeyboard]]
             previewPressedKeyIDs = ["2", "lshift"]
             cornixLayerState.setMonitoringEnabled(false)
         }
