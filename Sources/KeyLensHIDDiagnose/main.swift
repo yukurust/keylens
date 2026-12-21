@@ -51,6 +51,14 @@ struct KeyLensHIDDiagnose {
             print("RAW_HID_CONNECTION: connected=\(connected ? 1 : 0) device=\(info?.displayName ?? "-")")
             fflush(stdout)
         }
+        rawService.onDefinitionFetched = { definition in
+            let active = definition.activeKeys()
+            let rotated = active.filter { abs($0.r) > 0.01 }
+                .map { "[\($0.matrix.row),\($0.matrix.col)]@\(String(format: "%.2f", $0.r))deg" }
+                .joined(separator: " ")
+            print("VIAL_DEFINITION_FETCHED: name=\"\(definition.name)\" rows=\(definition.rows) cols=\(definition.cols) keys=\(active.count) encoders=\(definition.encoderCount) rotated=[\(rotated)]")
+            fflush(stdout)
+        }
         rawService.onKeymapFetched = { keymap in
             print("VIAL_KEYMAP_FETCHED: layers=\(keymap.layerCount) rows=\(keymap.rows) cols=\(keymap.cols) source=\(keymap.sourceDescription)")
             let samplePositions: [(Int, Int)] = [(0, 0), (0, 1), (1, 0), (3, 3), (7, 5)]

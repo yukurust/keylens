@@ -103,6 +103,7 @@ public struct MenuBarView: View {
                 model.restoreBundledVialKeymap()
             }
             Text(model.rawHIDStatusText)
+            Text("Vial 物理配置: \(model.vialLayoutSourceText)")
             Text("Vial 診断: \(model.rawHIDDiagnosticsText)")
             Text(model.cornixReportDiagnosticsText)
         } else {
@@ -137,7 +138,8 @@ public struct MenuBarView: View {
             Text("入力監視: \(permissionStatusText)")
             Text("HID: \(model.hidMonitorStatusText)")
             Text(model.rawHIDStatusText)
-            Text("Vial: \(model.vialSourceText)")
+            Text("Vial キーマップ: \(model.vialSourceText)")
+            Text("Vial 物理配置: \(model.vialLayoutSourceText)")
             Text(model.karabinerStatusText)
             Text(model.cornixReportDiagnosticsText)
             Text(model.keyboardSourceStatusText)

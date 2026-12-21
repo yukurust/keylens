@@ -1159,4 +1159,83 @@ extension AppModelTests {
         }
         XCTAssertTrue(base)
     }
+
+    func testLiveVialHIDPhysicalDefinitionTakesPriorityAndFallsBackOnDisconnect() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let scheduler = ManualFadeScheduler()
+        let transport = MockRawHIDTransport()
+        let model = makeModel(
+            defaults: defaults,
+            monitor: monitor,
+            scheduler: scheduler,
+            transport: transport,
+            vialEnabled: true
+        )
+        defer { model.stop() }
+        model.layoutSelection = .cornixLP42
+        model.start()
+
+        // Before connecting, the bundled 48-key CAD preset is active.
+        XCTAssertEqual(model.currentPreset.keys.count, 48)
+        XCTAssertEqual(model.vialLayoutSourceText, "内蔵プリセット")
+        XCTAssertEqual(model.currentPreset.key(id: "LT2")?.r ?? 0, 23.87, accuracy: 0.01)
+
+        // Serve an XZ-compressed Vial definition (with 23.0° thumb angle + encoder click key 2,6).
+        let liveJSON = """
+        {
+          "name": "HID Keyboard",
+          "matrix": { "rows": 8, "cols": 7 },
+          "layouts": {
+            "keymap": [
+              ["0,0", "0,1"],
+              [{"x": 6, "y": 1}, "2,6"],
+              [{"r": 11.93, "rx": 5, "ry": 4.75, "x": -0.5, "y": -1.05}, "3,4"],
+              [{"r": 23, "x": 0.5, "y": -1.05}, "3,5"]
+            ]
+          }
+        }
+        """
+        let compressed = Array(try (Data(liveJSON.utf8) as NSData).compressed(using: .lzma) as Data)
+        transport.handler = { request in
+            switch request[0] {
+            case 0xFE where request[1] == 0x01:
+                let size = UInt32(compressed.count)
+                return .success([
+                    UInt8(size & 0xFF), UInt8((size >> 8) & 0xFF),
+                    UInt8((size >> 16) & 0xFF), UInt8((size >> 24) & 0xFF)
+                ] + [UInt8](repeating: 0, count: 28))
+            case 0xFE where request[1] == 0x02:
+                let page = Int(request[2]) | (Int(request[3]) << 8)
+                let start = page * 32
+                let end = min(start + 32, compressed.count)
+                var block = start < end ? Array(compressed[start..<end]) : []
+                if block.count < 32 {
+                    block.append(contentsOf: [UInt8](repeating: 0, count: 32 - block.count))
+                }
+                return .success(block)
+            case 0xFE where request[1] == 0x05:
+                return .success([0x00, 0x00, 0x01, 0x01, 0x01, 0x02] + [UInt8](repeating: 0xFF, count: 26))
+            default:
+                return .failure(.malformedResponse)
+            }
+        }
+
+        transport.simulateConnect(.cornixLP)
+        let appliedLive = await waitUntil(timeout: 2.0) {
+            model.currentPreset.keys.count == 5
+                && model.vialLayoutSourceText.contains("Raw HID")
+        }
+        XCTAssertTrue(appliedLive, "AppModel should prioritize the live Vial HID physical layout")
+        XCTAssertEqual(model.currentPreset.key(id: "LT1")?.r ?? 0, 11.93, accuracy: 0.01)
+        XCTAssertEqual(model.currentPreset.key(id: "LT2")?.r ?? 0, 23.0, accuracy: 0.01)
+        XCTAssertNotNil(model.currentPreset.key(id: "M2_6"))
+
+        // Disconnecting restores the bundled 48-key fallback preset.
+        transport.simulateDisconnect()
+        XCTAssertEqual(model.currentPreset.keys.count, 48)
+        XCTAssertEqual(model.vialLayoutSourceText, "内蔵プリセット")
+        XCTAssertEqual(model.currentPreset.key(id: "LT2")?.r ?? 0, 23.87, accuracy: 0.01)
+    }
 }

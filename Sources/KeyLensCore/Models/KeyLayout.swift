@@ -533,12 +533,19 @@ public struct LayoutGeometry: Sendable {
     }
 
     /// Axis-aligned bounds of all key cells after applying each key's rotation around
-    /// its pivot (x + rx, y + ry), in layout units. Does not include canvas padding.
+    /// its pivot (x + rx, y + ry; or centered when rx == ry == 0), in layout units.
+    /// Does not include canvas padding.
     public func contentBoundsUnits() -> Bounds {
         var bounds: Bounds?
         for key in keys {
             let cell = CGRect(x: key.x, y: key.y, width: key.w, height: key.h)
-            let rotated = LayoutGeometry.rotatedBounds(of: cell, degrees: key.r, pivot: CGPoint(x: key.x + key.rx, y: key.y + key.ry))
+            let pivot: CGPoint
+            if key.rx == 0 && key.ry == 0 {
+                pivot = CGPoint(x: key.x + key.w / 2, y: key.y + key.h / 2)
+            } else {
+                pivot = CGPoint(x: key.x + key.rx, y: key.y + key.ry)
+            }
+            let rotated = LayoutGeometry.rotatedBounds(of: cell, degrees: key.r, pivot: pivot)
             if let current = bounds {
                 bounds = Bounds(
                     minX: min(current.minX, rotated.minX),

@@ -610,4 +610,187 @@ extension VialTests {
         XCTAssertTrue(state.oneShotLayers.isEmpty)
         XCTAssertEqual(state.defaultLayerIndex, 0)
     }
+
+    func testVialDefinitionProtocolRequestsDecodersAndXZRoundTrip() throws {
+        let idReq = VialProtocol.vialGetKeyboardIDRequest()
+        XCTAssertEqual(idReq.count, 32)
+        XCTAssertEqual(Array(idReq.prefix(2)), [0xFE, 0x00])
+
+        let sizeReq = VialProtocol.vialGetSizeRequest()
+        XCTAssertEqual(sizeReq.count, 32)
+        XCTAssertEqual(Array(sizeReq.prefix(2)), [0xFE, 0x01])
+
+        let pageReq = VialProtocol.vialGetDefinitionRequest(page: 0x0102)
+        XCTAssertEqual(pageReq.count, 32)
+        XCTAssertEqual(Array(pageReq.prefix(6)), [0xFE, 0x02, 0x02, 0x01, 0x00, 0x00])
+
+        let optReq = VialProtocol.layoutOptionsRequest()
+        XCTAssertEqual(optReq.count, 32)
+        XCTAssertEqual(Array(optReq.prefix(2)), [0x02, 0x02])
+
+        let idReply: [UInt8] = [0x06, 0x00, 0x00, 0x00, 0xB9, 0xBC, 0x09, 0xB2, 0x9D, 0x37, 0x4C, 0xEA]
+            + [UInt8](repeating: 0, count: 20)
+        XCTAssertTrue(VialProtocol.matchesResponse(idReply, expectation: .vialKeyboardID))
+        let identity = try XCTUnwrap(VialProtocol.decodeKeyboardID(report: idReply))
+        XCTAssertEqual(identity.vialProtocol, 6)
+
+        // 752 = 0x02F0 in little-endian.
+        let sizeReply: [UInt8] = [0xF0, 0x02, 0x00, 0x00] + [UInt8](repeating: 0, count: 28)
+        XCTAssertTrue(VialProtocol.matchesResponse(sizeReply, expectation: .vialDefinitionSize))
+        XCTAssertEqual(VialProtocol.decodeVialDefinitionSize(report: sizeReply), 752)
+        // Unlock status bytes [0x01, 0x00, ..., 0xFF...] must not match definition size.
+        let unlockReply: [UInt8] = [0x01, 0x00, 0x01, 0x01, 0x01, 0x02] + [UInt8](repeating: 0xFF, count: 26)
+        XCTAssertFalse(VialProtocol.matchesResponse(unlockReply, expectation: .vialDefinitionSize))
+
+        // Page 0 requires the XZ magic header; page > 0 filters concurrent unlock/matrix noise.
+        let xzPage0 = VialProtocol.xzMagic + [UInt8](repeating: 0x11, count: 26)
+        XCTAssertTrue(VialProtocol.matchesResponse(xzPage0, expectation: .vialDefinitionBlock(page: 0, expectedLength: 32)))
+        XCTAssertFalse(VialProtocol.matchesResponse(unlockReply, expectation: .vialDefinitionBlock(page: 0, expectedLength: 32)))
+        XCTAssertFalse(VialProtocol.matchesResponse(unlockReply, expectation: .vialDefinitionBlock(page: 1, expectedLength: 32)))
+        let matrixNoise: [UInt8] = [0x02, 0x03] + [UInt8](repeating: 0, count: 30)
+        XCTAssertFalse(VialProtocol.matchesResponse(matrixNoise, expectation: .vialDefinitionBlock(page: 1, expectedLength: 32)))
+
+        let optReply: [UInt8] = [0x02, 0x02, 0x00, 0x00, 0x00, 0x05] + [UInt8](repeating: 0, count: 26)
+        XCTAssertTrue(VialProtocol.matchesResponse(optReply, expectation: .layoutOptions))
+        XCTAssertEqual(VialProtocol.decodeLayoutOptions(report: optReply), 5)
+
+        // Real XZ compress/decompress roundtrip via Foundation `.lzma`.
+        let sample = Data(#"{"name":"Test","matrix":{"rows":2,"cols":2},"layouts":{"keymap":[["0,0","0,1"]]}}"#.utf8)
+        let compressed = try (sample as NSData).compressed(using: .lzma) as Data
+        XCTAssertTrue(Array(compressed.prefix(6)) == VialProtocol.xzMagic)
+        let decompressed = try VialProtocol.decompressVialDefinition(compressed)
+        XCTAssertEqual(decompressed, sample)
+    }
+
+    func testVialDefinitionParserParsesCornixV112KLEAndConvertsGlobalRotation() throws {
+        // Real Cornix LP V1.12 firmware vial.json KLE payload (8x7 matrix, 48 keys +
+        // 2 encoder press switches 2,6/5,6 + 4 encoder rotation markers "e").
+        let cornixV112JSON = """
+        {
+          "name": "HID Keyboard",
+          "vendorId": "0xE118",
+          "productId": "0x0001",
+          "lighting": "none",
+          "matrix": { "rows": 8, "cols": 7 },
+          "layouts": {
+            "labels": [["Firmware Version", "V1.12"]],
+            "keymap": [
+              [{"x":3},"0,3",{"x":6.5},"4,3"],
+              [{"y":-0.75,"x":2},"0,2",{"x":1},"0,4"],
+              [{"y":-0.95,"x":9.5},"4,4"],
+              [{"y":-0.97,"x":11.5},"4,2"],
+              [{"y":-0.83},"0,0\\n\\n\\n\\n1","0,1",{"x":3},"0,5",{"x":2.5},"4,5",{"x":3},"4,1","4,0"],
+              [{"y":-0.5,"x":3},"1,3",{"x":6.5},"5,3"],
+              [{"y":-0.75,"x":2},"1,2",{"x":1},"1,4"],
+              [{"y":-0.95,"x":9.5},"5,4"],
+              [{"y":-0.97,"x":11.5},"5,2"],
+              [{"y":-0.8300000000000001},"1,0","1,1",{"x":3},"1,5",{"x":2.5},"5,5",{"x":3},"5,1","5,0"],
+              [{"y":-0.5,"x":3},"2,3",{"x":2},"2,6",{"x":0.5},"5,6",{"x":2},"6,3"],
+              [{"y":-0.75,"x":2},"2,2",{"x":1},"2,4"],
+              [{"y":-0.9500000000000002,"x":9.5},"6,4"],
+              [{"y":-0.9699999999999998,"x":11.5},"6,2"],
+              [{"y":-0.95,"x":15.25},"0,0\\n\\n\\n\\n\\n\\n\\n\\n\\ne","0,1\\n\\n\\n\\n\\n\\n\\n\\n\\ne",{"x":0.5},"1,0\\n\\n\\n\\n\\n\\n\\n\\n\\ne","1,1\\n\\n\\n\\n\\n\\n\\n\\n\\ne"],
+              [{"y":-0.8300000000000001},"2,0","2,1",{"x":3},"2,5",{"x":2.5},"6,5",{"x":3},"6,1","6,0"],
+              [{"y":-0.25,"x":2},"3,2"],
+              [{"y":-0.9199999999999999,"x":11.5},"7,2"],
+              [{"y":-0.8300000000000001},"3,0","3,1",{"x":10.5},"7,1","7,0"],
+              [{"y":-0.9199999999999999,"x":3.5},"3,3",{"x":5.5},"7,3"],
+              [{"r":11.93,"rx":5,"ry":4.75,"y":-1.0499999999999998,"x":-0.5},"3,4"],
+              [{"r":23,"y":-1.0499999999999998,"x":0.5},"3,5"],
+              [{"r":-23,"y":0.7300000000000004,"x":2.6400000000000006},"7,5"],
+              [{"r":-11.93,"rx":9.25,"y":-1,"x":-0.25},"7,4"]
+            ]
+          }
+        }
+        """
+        let compressed = try (Data(cornixV112JSON.utf8) as NSData).compressed(using: .lzma) as Data
+        let definition = try VialDefinitionParser.parseCompressedXZ(compressed)
+        XCTAssertEqual(definition.rows, 8)
+        XCTAssertEqual(definition.cols, 7)
+        XCTAssertEqual(definition.vendorID, 0xE118)
+        XCTAssertEqual(definition.productID, 0x0001)
+        XCTAssertEqual(definition.encoderCount, 2)
+        // Single-choice ["Firmware Version", "V1.12"] uses 0 VIA_LAYOUT_OPTIONS bits.
+        XCTAssertEqual(definition.layoutOptionBitCount, 0)
+        // 48 normal keys + 2 encoder press switches (2,6 and 5,6); 4 encoder "e" items excluded.
+        XCTAssertEqual(definition.activeKeys().count, 50)
+
+        let bundled = try LayoutPresetStore.loadBundled(.cornixLP42)
+        let preset = definition.toLayoutPreset(basePreset: bundled, deviceName: "Cornix")
+        try LayoutPresetStore.validate(preset)
+        XCTAssertEqual(preset.keys.count, 50)
+        XCTAssertTrue(preset.name.contains("Cornix"))
+        XCTAssertNotNil(preset.key(id: "M2_6"))
+        XCTAssertNotNil(preset.key(id: "M5_6"))
+
+        // Verify exact KLE global-pivot rotation -> centered local-pivot KeyDefinition conversion.
+        let lt0 = try XCTUnwrap(preset.key(id: "LT0"))
+        let lt1 = try XCTUnwrap(preset.key(id: "LT1"))
+        let lt2 = try XCTUnwrap(preset.key(id: "LT2"))
+        let rt0 = try XCTUnwrap(preset.key(id: "RT0"))
+        let rt1 = try XCTUnwrap(preset.key(id: "RT1"))
+        let rt2 = try XCTUnwrap(preset.key(id: "RT2"))
+        XCTAssertEqual(lt0.x, 3.5, accuracy: 0.001)
+        XCTAssertEqual(lt0.y, 3.63, accuracy: 0.001)
+        XCTAssertEqual(lt0.r, 0, accuracy: 0.001)
+        XCTAssertEqual(lt1.r, 11.93, accuracy: 0.001)
+        XCTAssertEqual(lt1.center.x, 5.1137, accuracy: 0.001)
+        XCTAssertEqual(lt1.center.y, 4.2119, accuracy: 0.001)
+        XCTAssertEqual(lt2.r, 23.0, accuracy: 0.001)
+        XCTAssertEqual(lt2.center.x, 6.1549, accuracy: 0.001)
+        XCTAssertEqual(lt2.center.y, 4.5884, accuracy: 0.001)
+        XCTAssertEqual(rt0.r, -23.0, accuracy: 0.001)
+        XCTAssertEqual(rt0.center.x, 8.3319, accuracy: 0.001)
+        XCTAssertEqual(rt0.center.y, 4.5633, accuracy: 0.001)
+        XCTAssertEqual(rt1.r, -11.93, accuracy: 0.001)
+        XCTAssertEqual(rt1.center.x, 9.3912, accuracy: 0.001)
+        XCTAssertEqual(rt1.center.y, 4.2091, accuracy: 0.001)
+        XCTAssertEqual(rt2.x, 10.0, accuracy: 0.001)
+        XCTAssertEqual(rt2.y, 3.63, accuracy: 0.001)
+    }
+
+    func testVialDefinitionParserSupportsLayoutOptionsDecalsAndReverseLEnter() throws {
+        let json = """
+        {
+          "name": "OptionBoard",
+          "matrix": { "rows": 2, "cols": 4 },
+          "layouts": {
+            "labels": [
+              "Split Backspace",
+              ["Bottom Row", "ANSI", "ISO", "Tsangan"]
+            ],
+            "keymap": [
+              [
+                {"d": true}, "Decal",
+                {"w": 2}, "0,0\\n\\n\\n0,0",
+                {"x": -2}, "0,0\\n\\n\\n0,1", "0,1\\n\\n\\n0,1",
+                {"x2": -0.25, "w": 1.25, "h": 2, "w2": 1.5, "h2": 1}, "0,2"
+              ],
+              [
+                "1,0\\n\\n\\n1,0",
+                {"x": -1, "w": 1.5}, "1,0\\n\\n\\n1,2"
+              ]
+            ]
+          }
+        }
+        """
+        let baseDef = try VialDefinitionParser.parse(data: Data(json.utf8))
+        // 1 bit for boolean + 2 bits for 3-choice select = 3 bits total.
+        XCTAssertEqual(baseDef.layoutOptionBitCount, 3)
+
+        // Default mask 0 -> Split Backspace=0 (2u key 0,0), Bottom Row=0 (1u key 1,0).
+        let defaultPreset = baseDef.toLayoutPreset()
+        XCTAssertEqual(defaultPreset.keys.count, 3) // 0,0 + 0,2 + 1,0 (decal skipped)
+        XCTAssertEqual(defaultPreset.keys.first { $0.matrix == MatrixPosition(row: 0, col: 0) }?.w, 2.0)
+        XCTAssertEqual(defaultPreset.keys.first { $0.matrix == MatrixPosition(row: 0, col: 2) }?.shape, .jisEnter)
+
+        // Mask binary 1_10 = 6 -> Split Backspace=1 (two 1u keys 0,0 & 0,1), Bottom Row=2 (1.5u key 1,0).
+        let altDef = baseDef.withLayoutOptionsMask(0b110)
+        XCTAssertEqual(altDef.unpackLayoutOptions(0b110), [1, 2])
+        let altPreset = altDef.toLayoutPreset()
+        XCTAssertEqual(altPreset.keys.count, 4)
+        XCTAssertEqual(altPreset.keys.first { $0.matrix == MatrixPosition(row: 0, col: 0) }?.w, 1.0)
+        XCTAssertNotNil(altPreset.keys.first { $0.matrix == MatrixPosition(row: 0, col: 1) })
+        XCTAssertEqual(altPreset.keys.first { $0.matrix == MatrixPosition(row: 1, col: 0) }?.w, 1.5)
+    }
 }

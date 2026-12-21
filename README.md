@@ -236,6 +236,7 @@ macOS 26（Tahoe）以降向けの、メニューバー常駐型キーボード�
 ON にすると、既存の Cornix LP / Vial 連携が有効になります。
 
 - **Raw HID 共有** — 専用の `IOHIDManager`（Usage Page `0xFF60` / Usage `0x61`）を非排他（`kIOHIDOptionsTypeNone`）で開き、Headmouse / CornixShow などと同じインターフェースを共有します。`IOHIDManagerOpen` が `kIOReturnExclusiveAccess` 等で失敗した場合は、詳細（IOReturn と排他クライアント）を状態に残しつつ 0.5 秒〜最大 5 秒の指数バックオフで再試行します。オーバーレイ表示時やメニューの「Raw HID を再接続（Vial 再取得）」でも即時再試行します。
+- **実機物理レイアウト自動取得（Vial 定義）** — Raw HID 接続時に `fe 01`（`CMD_VIAL_GET_SIZE`）と `fe 02`（`CMD_VIAL_GET_DEFINITION`）でファームウェア内蔵の XZ 圧縮 `vial.json` を取得し、macOS 標準の LZMA デコーダで展開して KLE の座標・サイズ・回転（`x` / `y` / `w` / `h` / `r` / `rx` / `ry`）と `layouts.labels`（必要時は `0x02 0x02` `VIA_LAYOUT_OPTIONS`）を解釈します。取得できた場合は実機定義の物理配置を優先し、未接続・取得不可時は公式スイッチプレート CAD（`Cornix-Plate 1.2mm.dxf`）準拠の同梱 `cornix_lp_48.json` へフォールバックします（Vial ロック中でも取得可能）。
 - **Vial unlock 監視** — 接続後に Vial の `fe 05` で unlock 状態を確認します。ロック中（`unlocked=0`）は行列・キーマップが取得できない旨と解除コンボ（既定 `A + S`）を状態表示し、自動アンロック（`fe 06` / `fe 07`）は行いません。約 1 秒ごとに再確認し、解除後にキーマップ取得・行列監視を再開します。
 - **実機キーマップ自動取得** — 解除済みなら `0x11` でレイヤー数を取得し、`0x12` で全レイヤー・全行列のキーコードを取得して表示へ反映します。失敗時は同梱プリセット / 読み込んだ `.vil` を維持し、バックオフ再取得します。
 - **Raw HID マトリクス** — 8x7 スイッチマトリクスを取得し、`MO(layer)` / `LT(layer, kc)` / `OSL(layer)` / `TT(layer)` の長押しでアクティブレイヤーと起点キーを解決します。`TG` / `TO` / `DF` によるレイヤー固定にも対応し、複数レイヤーキー同時押しは QMK と同じく最大のアクティブレイヤーを表示します。列 6 はロータリーエンコーダ用としてキーには含めません。
@@ -421,7 +422,8 @@ swift run KeyLensHIDDiagnose 30
 │       │   ├── JISKeyTable.swift        # JIS ラベル表、HID Usage ↔ key_code（USKeyTable も同梱）
 │       │   ├── QMKKeycode.swift         # QMK/Vial キーコード解釈 + generic binding 解釈
 │       │   ├── GenericLayoutResolver.swift # 標準・カスタムレイアウトのラベル / レイヤー解決
-│       │   ├── VialProtocol.swift       # VIA/Vial 32 バイトレポート
+│       │   ├── VialProtocol.swift       # VIA/Vial 32 バイトレポート（定義取得・XZ 展開含む）
+│       │   ├── VialDefinitionParser.swift # vial.json / KLE パーサー・回転変換
 │       │   ├── VialKeymapParser.swift   # .vil JSON パーサー
 │       │   ├── VialLayerResolver.swift  # KC_TRNS フォールバック、MO/LT レイヤー解決
 │       │   ├── CornixLayerState.swift   # Raw HID / F13-F19 / 手動レイヤーモード

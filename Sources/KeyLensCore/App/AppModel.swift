@@ -45,6 +45,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var karabinerRuleCount: Int = 0
     @Published public private(set) var karabinerProfileName: String?
     @Published public private(set) var vialSourceText: String = "内蔵プリセット"
+    @Published public private(set) var vialLayoutSourceText: String = "内蔵プリセット"
     @Published public private(set) var rawHIDStatusText: String = "Raw HID 未監視"
     @Published public private(set) var rawHIDDiagnosticsText: String = "Vial 診断: 未接続"
     @Published public private(set) var rawHIDConnected: Bool = false
@@ -123,6 +124,7 @@ public final class AppModel: ObservableObject {
     // MARK: - Private state
 
     private var presets: [LayoutPresetID: KeyLayoutPreset]
+    private var liveVialLayoutPreset: KeyLayoutPreset?
     private var customPreset: KeyLayoutPreset?
     private var vialKeymaps: [LayoutPresetID: VialKeymap] = [:]
     private var cornixDefaultKeymap: VialKeymap
@@ -295,6 +297,9 @@ public final class AppModel: ObservableObject {
         rawHIDService.onMatrixUpdate = { [weak self] positions in
             self?.handleRawMatrixUpdate(positions)
         }
+        rawHIDService.onDefinitionFetched = { [weak self] definition in
+            self?.applyFetchedVialDefinition(definition)
+        }
         rawHIDService.onKeymapFetched = { [weak self] keymap in
             self?.applyFetchedVialKeymap(keymap)
         }
@@ -407,6 +412,12 @@ public final class AppModel: ObservableObject {
     private func preset(for id: LayoutPresetID) -> KeyLayoutPreset? {
         if id == .custom {
             return customPreset
+        }
+        if id == .cornixLP42,
+           vialRawHIDEnabled,
+           rawHIDConnected,
+           let liveVialLayoutPreset {
+            return liveVialLayoutPreset
         }
         return presets[id]
     }
@@ -851,6 +862,8 @@ public final class AppModel: ObservableObject {
             rawHIDDeviceInfo = info
         } else {
             rawHIDDeviceInfo = nil
+            liveVialLayoutPreset = nil
+            vialLayoutSourceText = "内蔵プリセット"
             releaseRawFadeTokens()
             cornixKarabinerTokens.removeAll()
             cornixLayerState.rawHeldPositions.removeAll()
@@ -968,6 +981,25 @@ public final class AppModel: ObservableObject {
         rawFadeTokens.removeAll()
     }
 
+    private func applyFetchedVialDefinition(_ definition: VialKeyboardDefinition) {
+        let candidate = definition.toLayoutPreset(
+            presetID: .cornixLP42,
+            basePreset: presets[.cornixLP42],
+            deviceName: rawHIDDeviceInfo?.displayName
+        )
+        do {
+            try LayoutPresetStore.validate(candidate)
+        } catch {
+            rawHIDDiagnosticsText = rawHIDService.diagnosticsText
+            return
+        }
+        liveVialLayoutPreset = candidate
+        vialLayoutSourceText = "Raw HID（Vial 実機定義・\(candidate.keys.count)キー）"
+        rawHIDDiagnosticsText = rawHIDService.diagnosticsText
+        panelController?.updateLayout(for: currentPreset)
+        refreshPresentation()
+    }
+
     private func applyFetchedVialKeymap(_ keymap: VialKeymap) {
         vialKeymaps[.cornixLP42] = keymap
         vialSourceText = "Raw HID（Vial 実機から取得）"
@@ -989,6 +1021,8 @@ public final class AppModel: ObservableObject {
             rawHIDDiagnosticsText = rawHIDService.diagnosticsText
         } else {
             rawHIDService.setMonitoringEnabled(false)
+            liveVialLayoutPreset = nil
+            vialLayoutSourceText = "内蔵プリセット"
             releaseRawFadeTokens()
             cornixKarabinerTokens.removeAll()
             rawHIDConnected = false
