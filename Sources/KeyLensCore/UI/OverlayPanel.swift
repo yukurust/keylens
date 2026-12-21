@@ -92,7 +92,9 @@ public final class PanelController: NSObject, NSWindowDelegate {
     public func updateLayout(for preset: KeyLayoutPreset) {
         let geometry = LayoutGeometry(keys: preset.keys)
         let newSize = geometry.canvasSizePoints()
-        guard preset.presetId != currentPreset.presetId || newSize != currentContentSize else {
+        guard preset.presetId != currentPreset.presetId
+            || preset.keys != currentPreset.keys
+            || newSize != currentContentSize else {
             return
         }
         let oldFrame = panel.frame

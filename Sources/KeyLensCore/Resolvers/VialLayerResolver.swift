@@ -31,10 +31,21 @@ public struct VialLayerResolver: Sendable {
     }
 
     /// Computes the top active Vial layer while one or more layer keys are held.
-    /// Layer keys are recognized as `MO(n)` or `LT(n, kc)` in the resolved keymap.
-    public func activeLayer(heldPositions: Set<MatrixPosition>, baseLayer: Int = 0) -> Int {
+    /// Layer keys are recognized as hold-layer actions (`MO(n)`, `LT(n, kc)`,
+    /// `OSL(n)`, `TT(n)`) in the resolved keymap. `additionalLayers` carries
+    /// layers latched by non-hold actions such as `TG(n)`, `TO(n)` or `DF(n)`.
+    /// QMK's layer priority is the highest active layer number.
+    public func activeLayer(
+        heldPositions: Set<MatrixPosition>,
+        baseLayer: Int = 0,
+        additionalLayers: Set<Int> = []
+    ) -> Int {
         guard keymap.layerCount > 0 else { return 0 }
-        var activeLayers: Set<Int> = [max(0, min(baseLayer, keymap.layerCount - 1))]
+        let maxLayer = keymap.layerCount - 1
+        var activeLayers: Set<Int> = [max(0, min(baseLayer, maxLayer))]
+        for layer in additionalLayers {
+            activeLayers.insert(max(0, min(layer, maxLayer)))
+        }
         let maxIterations = max(4, keymap.layerCount * 2 + 2)
         for _ in 0..<maxIterations {
             let top = activeLayers.max() ?? 0
@@ -43,7 +54,7 @@ public struct VialLayerResolver: Sendable {
                 let code = keycode(at: position, layer: top)
                 let parsed = QMKKeycodeInterpreter.parse(code)
                 guard parsed.isHoldLayer, let target = parsed.layerTarget else { continue }
-                guard target >= 0, target < keymap.layerCount else { continue }
+                guard target >= 0, target <= maxLayer else { continue }
                 if activeLayers.insert(target).inserted {
                     changed = true
                 }

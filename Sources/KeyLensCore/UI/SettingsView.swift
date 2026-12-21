@@ -431,7 +431,8 @@ public struct SettingsView: View {
                 Divider().overlay(BrandPalette.separator)
                 VStack(alignment: .leading, spacing: 4) {
                     statusLine(model.rawHIDStatusText)
-                    statusLine("Vial: \(model.vialSourceText)")
+                    statusLine("Vial キーマップ: \(model.vialSourceText)")
+                    statusLine("Vial 物理配置: \(model.vialLayoutSourceText)")
                     if model.vialRawHIDEnabled {
                         statusLine(model.rawHIDDiagnosticsText)
                         statusLine(model.cornixReportDiagnosticsText)
@@ -536,7 +537,8 @@ public struct SettingsView: View {
                         statusLine("入力監視: \(permissionStatusText)")
                         statusLine("HID: \(model.hidMonitorStatusText)")
                         statusLine(model.rawHIDStatusText)
-                        statusLine("Vial: \(model.vialSourceText)")
+                        statusLine("Vial キーマップ: \(model.vialSourceText)")
+                        statusLine("Vial 物理配置: \(model.vialLayoutSourceText)")
                         statusLine(model.karabinerStatusText)
                         statusLine(model.cornixReportDiagnosticsText)
                         statusLine(model.keyboardSourceStatusText)

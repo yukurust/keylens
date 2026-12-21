@@ -422,6 +422,90 @@ public struct LayoutGeometry: Sendable {
         cellFramePoints(for: key).insetBy(dx: keyInset, dy: keyInset)
     }
 
+    /// Size in points of the unrotated keycap. Rotation never changes this size:
+    /// every 1u key uses the same keycap dimensions regardless of its rotation or
+    /// whether it is part of the Cornix LP thumb cluster.
+    public func keycapSizePoints(for key: KeyDefinition) -> CGSize {
+        let width = CGFloat(key.w) * unitSize
+        let height = CGFloat(key.h) * unitSize
+        return CGSize(
+            width: max(0, width - keyInset * 2),
+            height: max(0, height - keyInset * 2)
+        )
+    }
+
+    /// Rotation pivot in keycap-local points (origin at the unrotated keycap's
+    /// top-left corner). `rx`/`ry` are offsets from the cell's top-left corner
+    /// in layout units; the keycap frame is inset from the cell. Keys with
+    /// `rx == ry == 0` keep the centered animation pivot, matching
+    /// `rotationAnchor(for:)`.
+    public func keycapRotationPivotPoints(for key: KeyDefinition) -> CGPoint {
+        let size = keycapSizePoints(for: key)
+        guard key.w > 0, key.h > 0 else {
+            return CGPoint(x: size.width / 2, y: size.height / 2)
+        }
+        if key.rx == 0 && key.ry == 0 {
+            return CGPoint(x: size.width / 2, y: size.height / 2)
+        }
+        return CGPoint(
+            x: CGFloat(key.rx) * unitSize - keyInset,
+            y: CGFloat(key.ry) * unitSize - keyInset
+        )
+    }
+
+    /// Pure geometry for rendering one keycap as a rotated rounded rectangle
+    /// inside its axis-aligned bounding box.
+    public struct KeyCapRenderMetrics: Equatable, Sendable {
+        public let unrotatedSize: CGSize
+        /// Bounds of the rotated keycap in keycap-local coordinates (origin at
+        /// the unrotated keycap's top-left corner).
+        public let rotatedLocalBounds: CGRect
+        public let pivot: CGPoint
+        public let rotationDegrees: Double
+
+        public var rotatedSize: CGSize { rotatedLocalBounds.size }
+    }
+
+    public func keyCapRenderMetrics(for key: KeyDefinition) -> KeyCapRenderMetrics {
+        let size = keycapSizePoints(for: key)
+        let pivot = keycapRotationPivotPoints(for: key)
+        let local = CGRect(origin: .zero, size: size)
+        let rotated: CGRect
+        if key.r == 0 {
+            rotated = local
+        } else {
+            rotated = LayoutGeometry.rotatedBounds(of: local, degrees: key.r, pivot: pivot)
+        }
+        return KeyCapRenderMetrics(
+            unrotatedSize: size,
+            rotatedLocalBounds: rotated,
+            pivot: pivot,
+            rotationDegrees: key.r
+        )
+    }
+
+    /// Axis-aligned frame in canvas points where a keycap's rendered shape lives.
+    /// For unrotated keys this equals `keycapFramePoints(for:)`; for rotated keys
+    /// it is the bounding box of the same-size keycap rotated around its pivot.
+    public func rotatedKeycapFramePoints(for key: KeyDefinition) -> CGRect {
+        let metrics = keyCapRenderMetrics(for: key)
+        let cell = cellFramePoints(for: key)
+        let origin = CGPoint(x: cell.minX + keyInset, y: cell.minY + keyInset)
+        let local = metrics.rotatedLocalBounds
+        return CGRect(
+            x: origin.x + local.minX,
+            y: origin.y + local.minY,
+            width: local.width,
+            height: local.height
+        )
+    }
+
+    /// Center of the rendered (rotated) keycap bounding box in canvas points.
+    public func rotatedKeycapCenterPoints(for key: KeyDefinition) -> CGPoint {
+        let rect = rotatedKeycapFramePoints(for: key)
+        return CGPoint(x: rect.midX, y: rect.midY)
+    }
+
     /// Center used with SwiftUI `.position(x:y:)`.
     public func centerPoints(for key: KeyDefinition) -> CGPoint {
         let cell = cellFramePoints(for: key)
@@ -432,10 +516,10 @@ public struct LayoutGeometry: Sendable {
     /// top-left corner in layout units.
     public func rotationAnchor(for key: KeyDefinition) -> CGPoint {
         guard key.w > 0, key.h > 0 else { return CGPoint(x: 0.5, y: 0.5) }
-        let anchorX = key.rx / key.w
-        let anchorY = key.ry / key.h
-        if anchorX == 0 && anchorY == 0 { return CGPoint(x: 0.5, y: 0.5) }
-        return CGPoint(x: anchorX, y: anchorY)
+        let size = keycapSizePoints(for: key)
+        guard size.width > 0, size.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
+        let pivot = keycapRotationPivotPoints(for: key)
+        return CGPoint(x: pivot.x / size.width, y: pivot.y / size.height)
     }
 
     public struct Bounds: Equatable, Sendable {
@@ -449,12 +533,19 @@ public struct LayoutGeometry: Sendable {
     }
 
     /// Axis-aligned bounds of all key cells after applying each key's rotation around
-    /// its pivot (x + rx, y + ry), in layout units. Does not include canvas padding.
+    /// its pivot (x + rx, y + ry; or centered when rx == ry == 0), in layout units.
+    /// Does not include canvas padding.
     public func contentBoundsUnits() -> Bounds {
         var bounds: Bounds?
         for key in keys {
             let cell = CGRect(x: key.x, y: key.y, width: key.w, height: key.h)
-            let rotated = LayoutGeometry.rotatedBounds(of: cell, degrees: key.r, pivot: CGPoint(x: key.x + key.rx, y: key.y + key.ry))
+            let pivot: CGPoint
+            if key.rx == 0 && key.ry == 0 {
+                pivot = CGPoint(x: key.x + key.w / 2, y: key.y + key.h / 2)
+            } else {
+                pivot = CGPoint(x: key.x + key.rx, y: key.y + key.ry)
+            }
+            let rotated = LayoutGeometry.rotatedBounds(of: cell, degrees: key.r, pivot: pivot)
             if let current = bounds {
                 bounds = Bounds(
                     minX: min(current.minX, rotated.minX),

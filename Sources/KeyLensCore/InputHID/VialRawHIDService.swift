@@ -31,7 +31,9 @@ public enum VialLockState: Equatable, Sendable {
 /// and Vial's lock state is observed so keymap/matrix access resumes after the
 /// user unlocks the device (Headmouse prompts the A + S combo).
 ///
-/// Polling runs only while the overlay is actively displayed; fade-out stops it.
+/// AppModel keeps matrix polling active while the Vial session is usable so a
+/// layer-only key (MO/LT/OSL/TT) can wake the overlay. Callers that explicitly
+/// pass `setPollingActive(false)` still stop polling immediately.
 @MainActor
 public final class VialRawHIDService {
     public let transport: RawHIDTransporting
@@ -66,6 +68,13 @@ public final class VialRawHIDService {
     public private(set) var lastKeymapFetchAt: Date?
     public private(set) var lastKeymapFetchError: String?
     public private(set) var keymapLayerCount = 0
+    public private(set) var definitionFetchAttemptCount = 0
+    public private(set) var definitionFetchSuccessCount = 0
+    public private(set) var lastDefinitionFetchAt: Date?
+    public private(set) var lastDefinitionFetchError: String?
+    public private(set) var lastDefinitionKeyCount = 0
+    public private(set) var lastDefinitionName: String?
+    public private(set) var lastDefinition: VialKeyboardDefinition?
     public private(set) var matrixPollCount = 0
     public private(set) var matrixUpdateCount = 0
     public private(set) var lastMatrixPollAt: Date?
@@ -74,6 +83,7 @@ public final class VialRawHIDService {
 
     public var onConnectionChange: ((Bool, HIDDeviceInfo?) -> Void)?
     public var onStatusChange: ((String) -> Void)?
+    public var onDefinitionFetched: ((VialKeyboardDefinition) -> Void)?
     public var onKeymapFetched: ((VialKeymap) -> Void)?
     public var onMatrixUpdate: ((Set<MatrixPosition>) -> Void)?
     public var onDiagnosticsChange: ((String) -> Void)?
@@ -82,6 +92,10 @@ public final class VialRawHIDService {
     private var pollTask: Task<Void, Never>?
     private var pollGeneration: UUID?
     private var unlockMonitorTask: Task<Void, Never>?
+    private var definitionFetchTask: Task<Void, Never>?
+    private var definitionFetchGeneration: UUID?
+    private var isFetchingDefinition = false
+    private var hasDefinitionForConnection = false
     private var keymapFetchTask: Task<Void, Never>?
     private var keymapFetchGeneration: UUID?
     private var isFetchingKeymap = false
@@ -137,6 +151,9 @@ public final class VialRawHIDService {
             "Raw HID open成功 \(openSuccessCount)/試行 \(openAttemptCount)"
                 + (isRetryingOpen ? "（再試行待ち \(String(format: "%.1f", nextOpenRetryDelay))秒）" : ""),
             "Vial \(lockText)",
+            "物理配置 " + (hasDefinitionForConnection
+                ? "Vial HID（\(lastDefinitionKeyCount)キー・\(rows)x\(cols)）"
+                : "内蔵プリセット"),
             "keymap成功 \(keymapFetchSuccessCount)回/試行 \(keymapFetchAttemptCount)回"
                 + (keymapLayerCount > 0 ? "（\(keymapLayerCount)層）" : ""),
             "最終keymap \(timeString(lastKeymapFetchAt))",
@@ -144,6 +161,9 @@ public final class VialRawHIDService {
             "最終変化 \(timeString(lastMatrixUpdateAt))・現在 \(lastMatrix.count)セル",
             "応答一致 \(stats.matchedReportCount)/受信 \(stats.incomingReportCount)・無視 \(stats.ignoredReportCount)・timeout \(stats.timeoutCount)"
         ]
+        if let lastDefinitionFetchError, !hasDefinitionForConnection {
+            parts.append("定義取得失敗 \(lastDefinitionFetchError)")
+        }
         if let lastKeymapFetchError {
             parts.append("keymap失敗理由 \(lastKeymapFetchError)")
         }
@@ -199,6 +219,12 @@ public final class VialRawHIDService {
         connectionGeneration = nil
         unlockMonitorTask?.cancel()
         unlockMonitorTask = nil
+        definitionFetchTask?.cancel()
+        definitionFetchTask = nil
+        definitionFetchGeneration = nil
+        isFetchingDefinition = false
+        hasDefinitionForConnection = false
+        lastDefinition = nil
         pollTask?.cancel()
         pollTask = nil
         pollGeneration = nil
@@ -224,8 +250,8 @@ public final class VialRawHIDService {
         notifyDiagnostics()
     }
 
-    /// Called when overlay visibility changes. Fade-out/hidden must pass false so
-    /// polling stops and BLE battery usage is minimized.
+    /// Called by AppModel's Raw HID polling policy. Passing false stops the
+    /// matrix polling loop; setting it true resumes it when connected/unlocked.
     public func setPollingActive(_ active: Bool) {
         isPollingActive = active
         if active {
@@ -254,15 +280,21 @@ public final class VialRawHIDService {
         }
         guard isDeviceConnected else { return }
         if force {
-            if vialLockState.isUnlocked {
-                keymapRetryAttempt = 0
-                fetchKeymap(force: true)
-            } else {
-                restartUnlockMonitor()
+            if let generation = connectionGeneration {
+                fetchDefinition(generation: generation, force: true) { [weak self] in
+                    guard let self, self.connectionGeneration == generation else { return }
+                    if self.vialLockState.isUnlocked {
+                        self.keymapRetryAttempt = 0
+                        self.fetchKeymap(force: true)
+                    } else {
+                        self.restartUnlockMonitor()
+                    }
+                }
             }
         } else if vialLockState.isUnlocked,
                   (lastKeymapFetchError != nil || !hasKeymapForConnection),
-                  keymapFetchTask == nil {
+                  keymapFetchTask == nil,
+                  !isFetchingDefinition {
             keymapRetryAttempt = 0
             fetchKeymap(force: false)
         }
@@ -344,7 +376,14 @@ public final class VialRawHIDService {
         lastPollError = nil
         lastKeymapFetchError = nil
         lastUnlockCheckError = nil
+        lastDefinitionFetchError = nil
         hasKeymapForConnection = false
+        hasDefinitionForConnection = false
+        lastDefinition = nil
+        definitionFetchGeneration = nil
+        definitionFetchTask?.cancel()
+        definitionFetchTask = nil
+        isFetchingDefinition = false
         keymapRetryAttempt = 0
         keymapRetryTask?.cancel()
         keymapRetryTask = nil
@@ -362,8 +401,15 @@ public final class VialRawHIDService {
         let generation = UUID()
         connectionGeneration = generation
         onConnectionChange?(true, info)
-        updateStatus("Raw HID 接続済み: \(info.displayName)（Vial unlock 状態を確認中）")
-        startUnlockMonitor(generation: generation)
+        updateStatus("Raw HID 接続済み: \(info.displayName)（Vial 定義・unlock 状態を確認中）")
+        fetchDefinition(generation: generation, force: false) { [weak self] in
+            guard let self,
+                  self.isEnabled,
+                  self.isMonitoring,
+                  self.isDeviceConnected,
+                  self.connectionGeneration == generation else { return }
+            self.startUnlockMonitor(generation: generation)
+        }
         notifyDiagnostics()
     }
 
@@ -373,6 +419,13 @@ public final class VialRawHIDService {
         activeDeviceInfo = nil
         connectionGeneration = nil
         isFetchingKeymap = false
+        isFetchingDefinition = false
+        definitionFetchGeneration = nil
+        definitionFetchTask?.cancel()
+        definitionFetchTask = nil
+        hasDefinitionForConnection = false
+        lastDefinition = nil
+        lastDefinitionFetchError = nil
         keymapFetchGeneration = nil
         keymapFetchTask?.cancel()
         keymapFetchTask = nil
@@ -411,35 +464,37 @@ public final class VialRawHIDService {
                       self.connectionGeneration == generation else {
                     return
                 }
-                do {
-                    let report = try await self.performRequest(
-                        VialProtocol.vialUnlockStatusRequest(),
-                        timeout: 0.8,
-                        expectation: .unlockStatus,
-                        maxAttempts: isFirstCheck ? 2 : 1
-                    )
-                    guard !Task.isCancelled, self.connectionGeneration == generation else { return }
-                    guard let status = VialProtocol.decodeUnlockStatus(report: report) else {
-                        throw RawHIDError.malformedResponse
-                    }
-                    self.lastUnlockCheckError = nil
-                    self.lastUnlockCheckAt = Date()
-                    self.unlockCheckCount += 1
-                    self.applyUnlockStatus(status)
-                } catch {
-                    guard !Task.isCancelled, self.connectionGeneration == generation else { return }
-                    self.lastUnlockCheckError = self.shortError(error)
-                    self.lastUnlockCheckAt = Date()
-                    self.unlockCheckCount += 1
-                    if self.isDeviceConnected && self.vialLockState.isUnknown {
-                        self.updateStatus(
-                            "Raw HID 接続済み（Vial unlock 状態を確認できません: \(self.shortError(error)) / 再試行中）"
+                if !self.isFetchingDefinition {
+                    do {
+                        let report = try await self.performRequest(
+                            VialProtocol.vialUnlockStatusRequest(),
+                            timeout: 0.8,
+                            expectation: .unlockStatus,
+                            maxAttempts: isFirstCheck ? 2 : 1
                         )
+                        guard !Task.isCancelled, self.connectionGeneration == generation else { return }
+                        guard let status = VialProtocol.decodeUnlockStatus(report: report) else {
+                            throw RawHIDError.malformedResponse
+                        }
+                        self.lastUnlockCheckError = nil
+                        self.lastUnlockCheckAt = Date()
+                        self.unlockCheckCount += 1
+                        self.applyUnlockStatus(status)
+                    } catch {
+                        guard !Task.isCancelled, self.connectionGeneration == generation else { return }
+                        self.lastUnlockCheckError = self.shortError(error)
+                        self.lastUnlockCheckAt = Date()
+                        self.unlockCheckCount += 1
+                        if self.isDeviceConnected && self.vialLockState.isUnknown {
+                            self.updateStatus(
+                                "Raw HID 接続済み（Vial unlock 状態を確認できません: \(self.shortError(error)) / 再試行中）"
+                            )
+                        }
+                        self.notifyDiagnostics()
                     }
+                    isFirstCheck = false
                     self.notifyDiagnostics()
                 }
-                isFirstCheck = false
-                self.notifyDiagnostics()
                 let delay = self.lastUnlockCheckError != nil
                     ? min(self.unlockCheckInterval, 0.5)
                     : self.unlockCheckInterval
@@ -506,6 +561,7 @@ public final class VialRawHIDService {
               isDeviceConnected,
               vialLockState.isUnlocked,
               !isFetchingKeymap,
+              !isFetchingDefinition,
               pollTask == nil else { return }
         let generation = UUID()
         pollGeneration = generation
@@ -518,7 +574,7 @@ public final class VialRawHIDService {
                       self.vialLockState.isUnlocked else {
                     break
                 }
-                if !self.isFetchingKeymap {
+                if !self.isFetchingKeymap && !self.isFetchingDefinition {
                     do {
                         let report = try await self.performRequest(
                             VialProtocol.matrixPollRequest(),
@@ -578,6 +634,179 @@ public final class VialRawHIDService {
         pollTask?.cancel()
         pollTask = nil
         pollGeneration = nil
+    }
+
+    // MARK: - Physical definition fetch (CMD_VIAL_GET_SIZE / CMD_VIAL_GET_DEFINITION)
+
+    /// Fetches the firmware-embedded XZ-compressed `vial.json` over Raw HID
+    /// (`fe 01` size + `fe 02` 32-byte blocks). These commands do not require
+    /// Vial unlock and run best-effort on connect; failures keep the bundled
+    /// fallback preset without blocking unlock monitoring or keymap fetch.
+    private func fetchDefinition(
+        generation: UUID,
+        force: Bool,
+        completion: (@MainActor () -> Void)? = nil
+    ) {
+        guard isEnabled, isMonitoring, isDeviceConnected, connectionGeneration == generation else {
+            completion?()
+            return
+        }
+        if definitionFetchTask != nil {
+            guard force else {
+                completion?()
+                return
+            }
+            definitionFetchGeneration = nil
+            definitionFetchTask?.cancel()
+            definitionFetchTask = nil
+            isFetchingDefinition = false
+        }
+
+        let fetchID = UUID()
+        definitionFetchGeneration = fetchID
+        isFetchingDefinition = true
+        definitionFetchAttemptCount += 1
+        notifyDiagnostics()
+
+        definitionFetchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.definitionFetchGeneration == fetchID {
+                    self.isFetchingDefinition = false
+                    self.definitionFetchTask = nil
+                    self.definitionFetchGeneration = nil
+                    self.startPollingIfNeeded()
+                    self.notifyDiagnostics()
+                }
+            }
+
+            var lastError: Error?
+            for fullAttempt in 0..<2 {
+                if Task.isCancelled || self.connectionGeneration != generation || self.definitionFetchGeneration != fetchID {
+                    return
+                }
+                do {
+                    let definition = try await self.downloadVialDefinition(generation: generation, fetchID: fetchID)
+                    guard !Task.isCancelled,
+                          self.isDeviceConnected,
+                          self.isMonitoring,
+                          self.connectionGeneration == generation,
+                          self.definitionFetchGeneration == fetchID else {
+                        return
+                    }
+                    self.rows = definition.rows
+                    self.cols = definition.cols
+                    self.lastDefinition = definition
+                    self.hasDefinitionForConnection = true
+                    self.definitionFetchSuccessCount += 1
+                    self.lastDefinitionFetchAt = Date()
+                    self.lastDefinitionFetchError = nil
+                    self.lastDefinitionKeyCount = definition.activeKeys().count
+                    self.lastDefinitionName = definition.name
+                    self.notifyDiagnostics()
+                    self.onDefinitionFetched?(definition)
+                    lastError = nil
+                    break
+                } catch let error as RawHIDError where error == .malformedResponse {
+                    // Unsupported / non-Vial response to CMD_VIAL_GET_SIZE:
+                    // fall back immediately without blocking unlock/keymap.
+                    lastError = error
+                    break
+                } catch {
+                    lastError = error
+                    if fullAttempt == 0 {
+                        try? await Task.sleep(nanoseconds: 25_000_000)
+                    }
+                }
+            }
+
+            if let lastError,
+               !Task.isCancelled,
+               self.connectionGeneration == generation,
+               self.definitionFetchGeneration == fetchID {
+                self.lastDefinitionFetchError = self.shortError(lastError)
+                self.notifyDiagnostics()
+            }
+
+            if !Task.isCancelled,
+               self.connectionGeneration == generation,
+               self.definitionFetchGeneration == fetchID {
+                self.isFetchingDefinition = false
+                self.definitionFetchTask = nil
+                self.definitionFetchGeneration = nil
+                completion?()
+            }
+        }
+    }
+
+    private func downloadVialDefinition(
+        generation: UUID,
+        fetchID: UUID
+    ) async throws -> VialKeyboardDefinition {
+        let sizeReport = try await performRequest(
+            VialProtocol.vialGetSizeRequest(),
+            timeout: 0.8,
+            expectation: .vialDefinitionSize,
+            maxAttempts: 1
+        )
+        guard !Task.isCancelled,
+              connectionGeneration == generation,
+              definitionFetchGeneration == fetchID else {
+            throw CancellationError()
+        }
+        guard var totalSize = VialProtocol.decodeVialDefinitionSize(report: sizeReport) else {
+            throw RawHIDError.malformedResponse
+        }
+        // `0x0302` (770) collides with an empty VIA switch-matrix reply
+        // `[0x02, 0x03, 0x00, ...]`; confirm once if we see that exact value.
+        if totalSize == 0x0302 {
+            let confirmReport = try await performRequest(
+                VialProtocol.vialGetSizeRequest(),
+                timeout: 0.8,
+                expectation: .vialDefinitionSize,
+                maxAttempts: 1
+            )
+            if let confirmed = VialProtocol.decodeVialDefinitionSize(report: confirmReport) {
+                totalSize = confirmed
+            }
+        }
+
+        let blockSize = VialProtocol.vialDefinitionBlockSize
+        let pageCount = (totalSize + blockSize - 1) / blockSize
+        var compressed = Data()
+        compressed.reserveCapacity(totalSize)
+
+        for page in 0..<pageCount {
+            try Task.checkCancellation()
+            guard isDeviceConnected,
+                  isMonitoring,
+                  connectionGeneration == generation,
+                  definitionFetchGeneration == fetchID else {
+                throw CancellationError()
+            }
+            let expectedLength = min(blockSize, totalSize - compressed.count)
+            let blockReport = try await performRequest(
+                VialProtocol.vialGetDefinitionRequest(page: page),
+                timeout: 0.9,
+                expectation: .vialDefinitionBlock(page: page, expectedLength: expectedLength),
+                maxAttempts: 2
+            )
+            compressed.append(contentsOf: blockReport.prefix(expectedLength))
+        }
+
+        var definition = try VialDefinitionParser.parseCompressedXZ(compressed)
+        if definition.layoutOptionBitCount > 0 {
+            if let optionsReport = try? await performRequest(
+                VialProtocol.layoutOptionsRequest(),
+                timeout: 0.6,
+                expectation: .layoutOptions,
+                maxAttempts: 1
+            ),
+               let mask = VialProtocol.decodeLayoutOptions(report: optionsReport) {
+                definition = definition.withLayoutOptionsMask(mask)
+            }
+        }
+        return definition
     }
 
     // MARK: - Keymap fetch

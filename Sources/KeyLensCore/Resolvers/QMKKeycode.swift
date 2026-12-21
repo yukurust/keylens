@@ -7,10 +7,13 @@ public enum QMKKeycodeKind: Equatable, Sendable {
     case basic(String)
     case momentary(layer: Int)
     case layerTap(layer: Int, tap: String)
+    case oneShot(layer: Int)
+    case layerTapToggle(layer: Int)
     case modTap(tap: String, modifier: String)
     case modified(tap: String, modifiers: [String])
     case toggle(layer: Int)
     case to(layer: Int)
+    case defaultLayer(layer: Int)
     case other(String)
 }
 
@@ -29,14 +32,20 @@ public struct ParsedQMKKeycode: Equatable, Sendable {
 
     public var isHoldLayer: Bool {
         switch kind {
-        case .momentary, .layerTap: return true
+        case .momentary, .layerTap, .oneShot, .layerTapToggle: return true
         default: return false
         }
     }
 
     public var layerTarget: Int? {
         switch kind {
-        case .momentary(let layer), .layerTap(let layer, _), .toggle(let layer), .to(let layer):
+        case .momentary(let layer),
+             .layerTap(let layer, _),
+             .oneShot(let layer),
+             .layerTapToggle(let layer),
+             .toggle(let layer),
+             .to(let layer),
+             .defaultLayer(let layer):
             return layer
         default:
             return nil
@@ -116,12 +125,25 @@ public enum QMKKeycodeInterpreter {
         if let mt = parseModTap(upper) {
             return ParsedQMKKeycode(raw: raw, kind: .modTap(tap: mt.tap, modifier: mt.modifier))
         }
-        // TG(1), TO(1), TT(1), DF(1)
-        if let layer = parseLayerFunction(upper, names: ["TG", "TT", "DF", "OSL"]) {
+        // TG(1)
+        if let layer = parseLayerFunction(upper, names: ["TG"]) {
             return ParsedQMKKeycode(raw: raw, kind: .toggle(layer: layer))
         }
+        // TO(1)
         if let layer = parseLayerFunction(upper, names: ["TO"]) {
             return ParsedQMKKeycode(raw: raw, kind: .to(layer: layer))
+        }
+        // OSL(1) one-shot layer (held layer / next-key layer)
+        if let layer = parseLayerFunction(upper, names: ["OSL"]) {
+            return ParsedQMKKeycode(raw: raw, kind: .oneShot(layer: layer))
+        }
+        // TT(1) layer-tap toggle (hold = momentary layer, tap = toggle)
+        if let layer = parseLayerFunction(upper, names: ["TT"]) {
+            return ParsedQMKKeycode(raw: raw, kind: .layerTapToggle(layer: layer))
+        }
+        // DF(1) default layer
+        if let layer = parseLayerFunction(upper, names: ["DF"]) {
+            return ParsedQMKKeycode(raw: raw, kind: .defaultLayer(layer: layer))
         }
         // S(KC_2), LCTL(KC_A), LSFT(KC_1), etc.
         if let modified = parseModifiedWrapper(upper) {
@@ -165,6 +187,22 @@ public enum QMKKeycodeInterpreter {
                 outputConsumerKeyCode: tapPresentation.outputConsumerKeyCode,
                 explicitShift: tapPresentation.explicitShift
             )
+        case .oneShot(let layer):
+            return QMKKeyPresentation(
+                mainLabel: "OSL",
+                sublabel: "L\(layer)",
+                layerTarget: layer,
+                isHoldLayer: true,
+                isDisabled: false
+            )
+        case .layerTapToggle(let layer):
+            return QMKKeyPresentation(
+                mainLabel: "TT",
+                sublabel: "L\(layer)",
+                layerTarget: layer,
+                isHoldLayer: true,
+                isDisabled: false
+            )
         case .modTap(let tap, _):
             let tapPresentation = basicPresentation(for: tap, shifted: shifted, style: style)
             // Mod-Tap NEVER receives a layer badge.
@@ -192,7 +230,7 @@ public enum QMKKeycodeInterpreter {
                 outputConsumerKeyCode: tapPresentation.outputConsumerKeyCode,
                 explicitShift: modifiers.contains(where: isShiftModifier) || shifted
             )
-        case .toggle(let layer), .to(let layer):
+        case .toggle(let layer), .to(let layer), .defaultLayer(let layer):
             return QMKKeyPresentation(mainLabel: "L\(layer)", sublabel: nil, layerTarget: layer, isHoldLayer: false)
         case .basic(let raw):
             return basicPresentation(for: raw, shifted: shifted, style: style)

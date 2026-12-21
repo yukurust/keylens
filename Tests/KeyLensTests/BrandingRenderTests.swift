@@ -290,7 +290,8 @@ final class BrandingRenderTests: XCTestCase {
         for (preview, filename) in [
             ("standard", "overlay-standard-jis.png"),
             ("us", "overlay-standard-us.png"),
-            ("custom", "overlay-custom-json.png")
+            ("custom", "overlay-custom-json.png"),
+            ("cornix", "overlay-cornix-lp.png")
         ] {
             let (previewDefaults, previewSuite) = makeIsolatedDefaults("screenshots-\(preview)")
             defer { previewDefaults.removePersistentDomain(forName: previewSuite) }
@@ -309,6 +310,7 @@ final class BrandingRenderTests: XCTestCase {
             switch preview {
             case "us": layout = .standardUS
             case "custom": layout = .custom
+            case "cornix": layout = .cornixLP42
             default: layout = .standardJIS
             }
             previewModel.configurePreview(layoutID: layout)

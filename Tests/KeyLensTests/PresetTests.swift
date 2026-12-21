@@ -198,11 +198,14 @@ final class PresetTests: XCTestCase {
 
     func testCornixLP48ColumnStaggerBottomRowAndThumbGeometry() throws {
         let cornix = try XCTUnwrap(presets[.cornixLP42])
-        let stagger = [0.375, 0.375, 0.125, 0.0, 0.125, 0.25]
+        // Official Jezail Funder plate CAD (Cornix-Plate 1.2mm.dxf, 19.05mm = 1u):
+        // cols 0, 1, 5 sit 0.25u (4.76mm) below col 3; cols 2, 4 sit 0.125u (2.38mm) below.
+        let stagger = [0.25, 0.25, 0.125, 0.0, 0.125, 0.25]
+        let mirrorTopLeftX = 14.2656
         for row in 0..<3 {
             for col in 0..<6 {
                 let leftKey = try XCTUnwrap(cornix.key(id: "L\(row)\(col)"))
-                XCTAssertEqual(leftKey.x, 0.5 + Double(col), accuracy: 0.0001)
+                XCTAssertEqual(leftKey.x, Double(col), accuracy: 0.0001)
                 XCTAssertEqual(leftKey.y, stagger[col] + Double(row), accuracy: 0.0001)
                 XCTAssertEqual(leftKey.w, 1.0, accuracy: 0.0001)
                 XCTAssertEqual(leftKey.h, 1.0, accuracy: 0.0001)
@@ -211,7 +214,7 @@ final class PresetTests: XCTestCase {
                 let rightKey = try XCTUnwrap(
                     cornix.keys.first { $0.matrix == MatrixPosition(row: 4 + row, col: col) }
                 )
-                XCTAssertEqual(rightKey.x, 18.0 - Double(col), accuracy: 0.0001)
+                XCTAssertEqual(rightKey.x, mirrorTopLeftX - Double(col), accuracy: 0.0001)
                 XCTAssertEqual(rightKey.y, stagger[col] + Double(row), accuracy: 0.0001)
                 XCTAssertEqual(rightKey.w, 1.0, accuracy: 0.0001)
                 XCTAssertEqual(rightKey.h, 1.0, accuracy: 0.0001)
@@ -220,24 +223,23 @@ final class PresetTests: XCTestCase {
         }
         // Distinct column offsets prove the columns are staggered, not a uniform grid.
         let leftColumnTops = Set((0..<6).map { col in cornix.key(id: "L0\(col)")!.y })
-        XCTAssertEqual(leftColumnTops.count, 4)
-        XCTAssertGreaterThan(leftColumnTops.max()! - leftColumnTops.min()!, 0.36)
+        XCTAssertEqual(leftColumnTops.count, 3)
+        XCTAssertEqual(leftColumnTops.max()! - leftColumnTops.min()!, 0.25, accuracy: 0.0001)
 
         // Bottom row has six keys per hand: three staggered outer keys and three
-        // thumb-cluster keys. The first thumb key is axis-aligned; the next two
-        // fan at +8/+16 degrees on the left and mirror at -8/-16 on the right.
-        XCTAssertEqual(cornix.key(id: "L30")?.x ?? 0, 0.5, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "L30")?.y ?? 0, 3.375, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "L31")?.x ?? 0, 1.5, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "L31")?.y ?? 0, 3.375, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "L32")?.x ?? 0, 2.5, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "L32")?.y ?? 0, 3.125, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "R70")?.x ?? 0, 18.0, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "R70")?.y ?? 0, 3.375, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "R71")?.x ?? 0, 17.0, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "R71")?.y ?? 0, 3.375, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "R72")?.x ?? 0, 16.0, accuracy: 0.0001)
-        XCTAssertEqual(cornix.key(id: "R72")?.y ?? 0, 3.125, accuracy: 0.0001)
+        // thumb-cluster keys forming the 99.5mm-radius CAD arc (0° / ±11.93° / ±23.87°).
+        XCTAssertEqual(cornix.key(id: "L30")?.x ?? -1, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "L30")?.y ?? -1, 3.25, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "L31")?.x ?? -1, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "L31")?.y ?? -1, 3.25, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "L32")?.x ?? -1, 2.0, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "L32")?.y ?? -1, 3.125, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R70")?.x ?? -1, mirrorTopLeftX, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R70")?.y ?? -1, 3.25, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R71")?.x ?? -1, mirrorTopLeftX - 1.0, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R71")?.y ?? -1, 3.25, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R72")?.x ?? -1, mirrorTopLeftX - 2.0, accuracy: 0.0001)
+        XCTAssertEqual(cornix.key(id: "R72")?.y ?? -1, 3.125, accuracy: 0.0001)
 
         let lt0 = try XCTUnwrap(cornix.key(id: "LT0"))
         let lt1 = try XCTUnwrap(cornix.key(id: "LT1"))
@@ -245,62 +247,121 @@ final class PresetTests: XCTestCase {
         let rt0 = try XCTUnwrap(cornix.key(id: "RT0"))
         let rt1 = try XCTUnwrap(cornix.key(id: "RT1"))
         let rt2 = try XCTUnwrap(cornix.key(id: "RT2"))
-        XCTAssertEqual(lt0.x, 4.1667, accuracy: 0.0001)
-        XCTAssertEqual(lt0.y, 3.425, accuracy: 0.0001)
+        XCTAssertEqual(lt0.x, 3.6575, accuracy: 0.0001)
+        XCTAssertEqual(lt0.y, 3.3550, accuracy: 0.0001)
         XCTAssertEqual(lt0.r, 0, accuracy: 0.0001)
-        XCTAssertEqual(rt2.x, 14.3333, accuracy: 0.0001)
-        XCTAssertEqual(rt2.y, 3.425, accuracy: 0.0001)
+        XCTAssertEqual(rt2.x, 10.6081, accuracy: 0.0001)
+        XCTAssertEqual(rt2.y, 3.3550, accuracy: 0.0001)
         XCTAssertEqual(rt2.r, 0, accuracy: 0.0001)
-        XCTAssertEqual(lt1.r, 8, accuracy: 0.0001)
-        XCTAssertEqual(lt2.r, 16, accuracy: 0.0001)
-        XCTAssertEqual(rt1.r, -8, accuracy: 0.0001)
-        XCTAssertEqual(rt0.r, -16, accuracy: 0.0001)
+        XCTAssertEqual(lt1.r, 11.93, accuracy: 0.0001)
+        XCTAssertEqual(lt2.r, 23.87, accuracy: 0.0001)
+        XCTAssertEqual(rt1.r, -11.93, accuracy: 0.0001)
+        XCTAssertEqual(rt0.r, -23.87, accuracy: 0.0001)
         for key in [lt1, lt2, rt0, rt1] {
             XCTAssertEqual(key.rx, 0.5, accuracy: 0.0001)
             XCTAssertEqual(key.ry, 0.5, accuracy: 0.0001)
         }
 
-        // Final rotated centers expand the KLE r/rx/ry pivots exactly.
+        // Thumb cluster centers follow the physical CAD arc downward and inward
+        // with uniform ~1.099u (20.93mm) center-to-center spacing.
+        let lt0Center = finalCenter(of: lt0)
         let lt1Center = finalCenter(of: lt1)
         let lt2Center = finalCenter(of: lt2)
         let rt1Center = finalCenter(of: rt1)
         let rt0Center = finalCenter(of: rt0)
-        XCTAssertEqual(lt1Center.x, 5.785416, accuracy: 0.0001)
-        XCTAssertEqual(lt1Center.y, 3.999501, accuracy: 0.0001)
-        XCTAssertEqual(lt2Center.x, 6.942199, accuracy: 0.0001)
-        XCTAssertEqual(lt2Center.y, 4.069742, accuracy: 0.0001)
-        XCTAssertEqual(rt1Center.x, 13.714584, accuracy: 0.0001)
-        XCTAssertEqual(rt1Center.y, 3.999501, accuracy: 0.0001)
-        XCTAssertEqual(rt0Center.x, 12.557801, accuracy: 0.0001)
-        XCTAssertEqual(rt0Center.y, 4.069742, accuracy: 0.0001)
+        XCTAssertEqual(lt0Center.x, 4.1575, accuracy: 0.0001)
+        XCTAssertEqual(lt0Center.y, 3.8550, accuracy: 0.0001)
+        XCTAssertEqual(lt1Center.x, 5.2501, accuracy: 0.0001)
+        XCTAssertEqual(lt1Center.y, 3.9693, accuracy: 0.0001)
+        XCTAssertEqual(lt2Center.x, 6.2952, accuracy: 0.0001)
+        XCTAssertEqual(lt2Center.y, 4.3099, accuracy: 0.0001)
+        XCTAssertEqual(rt1Center.x, 10.0155, accuracy: 0.0001)
+        XCTAssertEqual(rt1Center.y, 3.9693, accuracy: 0.0001)
+        XCTAssertEqual(rt0Center.x, 8.9704, accuracy: 0.0001)
+        XCTAssertEqual(rt0Center.y, 4.3099, accuracy: 0.0001)
 
-        // The two hands are exact mirror images across x = 9.75.
+        // Monotonic downward arc: LT2 drops noticeably (~0.455u) below LT0.
+        XCTAssertLessThan(lt0Center.y, lt1Center.y)
+        XCTAssertLessThan(lt1Center.y, lt2Center.y)
+        XCTAssertGreaterThan(lt2Center.y - lt0Center.y, 0.45)
+        let d01 = hypot(lt1Center.x - lt0Center.x, lt1Center.y - lt0Center.y)
+        let d12 = hypot(lt2Center.x - lt1Center.x, lt2Center.y - lt1Center.y)
+        XCTAssertEqual(d01, 1.0986, accuracy: 0.002)
+        XCTAssertEqual(d12, 1.0992, accuracy: 0.002)
+        XCTAssertEqual(d01, d12, accuracy: 0.002)
+
+        // No two keycaps (0.91u) or cells (1.0u) overlap anywhere on the 48-key layout.
+        let keycapSide = Double(1.0 - 2.0 * LayoutGeometry.keyInsetRatio)
+        for i in 0..<cornix.keys.count {
+            for j in (i + 1)..<cornix.keys.count {
+                let a = cornix.keys[i]
+                let b = cornix.keys[j]
+                let cellGap = orientedSquareGap(a, b, side: 1.0)
+                XCTAssertGreaterThanOrEqual(cellGap, -0.0001, "1u cells overlap: \(a.id) vs \(b.id)")
+                let capGap = orientedSquareGap(a, b, side: keycapSide)
+                XCTAssertGreaterThan(capGap, 0.08, "keycaps too close/overlapping: \(a.id) vs \(b.id)")
+            }
+        }
+
+        // The two hands are exact mirror images across x = 7.6328 (sum = 15.2656).
         for row in 0..<4 {
             for col in 0..<6 {
                 let left = try XCTUnwrap(cornix.keys.first { $0.matrix == MatrixPosition(row: row, col: col) })
                 let right = try XCTUnwrap(cornix.keys.first { $0.matrix == MatrixPosition(row: row + 4, col: col) })
                 let lc = finalCenter(of: left)
                 let rc = finalCenter(of: right)
-                XCTAssertEqual(lc.x + rc.x, 19.5, accuracy: 0.0001, "mirror x for \(left.id)/\(right.id)")
+                XCTAssertEqual(lc.x + rc.x, 15.2656, accuracy: 0.0001, "mirror x for \(left.id)/\(right.id)")
                 XCTAssertEqual(lc.y, rc.y, accuracy: 0.0001, "mirror y for \(left.id)/\(right.id)")
                 XCTAssertEqual(right.r, -left.r, accuracy: 0.0001, "mirror rotation for \(left.id)/\(right.id)")
             }
         }
 
-        // Bounds/canvas are derived from the 18.5u-wide, rotated-thumb layout.
+        // Bounds/canvas are derived from the 15.2656u-wide, CAD-accurate layout.
         let geometry = LayoutGeometry(keys: cornix.keys)
         let bounds = geometry.contentBoundsUnits()
-        XCTAssertEqual(bounds.minX, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(bounds.minX, 0.0, accuracy: 0.0001)
         XCTAssertEqual(bounds.minY, 0.0, accuracy: 0.0001)
-        XCTAssertEqual(bounds.maxX, 19.0, accuracy: 0.0001)
-        XCTAssertEqual(bounds.width, 18.5, accuracy: 0.0001)
-        XCTAssertEqual(bounds.height, 4.688191, accuracy: 0.0001)
+        XCTAssertEqual(bounds.maxX, 15.2656, accuracy: 0.0001)
+        XCTAssertEqual(bounds.width, 15.2656, accuracy: 0.0001)
+        XCTAssertEqual(bounds.height, 4.969464, accuracy: 0.0001)
         let canvas = geometry.canvasSizePoints()
-        XCTAssertEqual(canvas.width, 900, accuracy: 0.001)
-        XCTAssertEqual(canvas.height, 237, accuracy: 0.001)
+        XCTAssertEqual(canvas.width, 745, accuracy: 0.001)
+        XCTAssertEqual(canvas.height, 251, accuracy: 0.001)
         let originOffset = geometry.keyOriginOffsetUnits()
         XCTAssertEqual(originOffset.x, LayoutGeometry.canvasPaddingUnits - bounds.minX, accuracy: 0.0001)
         XCTAssertEqual(originOffset.y, LayoutGeometry.canvasPaddingUnits - bounds.minY, accuracy: 0.0001)
+    }
+
+    private func orientedSquareGap(_ a: KeyDefinition, _ b: KeyDefinition, side: Double) -> Double {
+        func corners(_ key: KeyDefinition) -> [CGPoint] {
+            let center = finalCenter(of: key)
+            let radians = key.r * .pi / 180.0
+            let c = cos(radians)
+            let s = sin(radians)
+            let h = side / 2.0
+            return [(-h, -h), (h, -h), (h, h), (-h, h)].map { dx, dy in
+                CGPoint(x: Double(center.x) + dx * c - dy * s, y: Double(center.y) + dx * s + dy * c)
+            }
+        }
+        let p1 = corners(a)
+        let p2 = corners(b)
+        var axes: [CGPoint] = []
+        for pts in [p1, p2] {
+            for idx in 0..<2 {
+                let dx = pts[idx + 1].x - pts[idx].x
+                let dy = pts[idx + 1].y - pts[idx].y
+                let length = hypot(dx, dy)
+                axes.append(CGPoint(x: -dy / length, y: dx / length))
+            }
+        }
+        var maxSeparation = -Double.greatestFiniteMagnitude
+        for axis in axes {
+            let proj1 = p1.map { Double($0.x * axis.x + $0.y * axis.y) }
+            let proj2 = p2.map { Double($0.x * axis.x + $0.y * axis.y) }
+            let sep = max((proj2.min() ?? 0) - (proj1.max() ?? 0), (proj1.min() ?? 0) - (proj2.max() ?? 0))
+            if sep > maxSeparation { maxSeparation = sep }
+        }
+        return maxSeparation
     }
 
     func testCornixPresetIncludesComplete10LayerVialKeymapAndResolution() throws {
@@ -446,5 +507,113 @@ final class PresetTests: XCTestCase {
         let source = cwd.appendingPathComponent("Sources/KeyLensCore/Resources/Presets/\(id).json")
         if FileManager.default.fileExists(atPath: source.path) { return source }
         return nil
+    }
+}
+
+extension PresetTests {
+    func testCornixAllKeysRenderAtUniformKeycapSizeWithAccurateThumbRotation() throws {
+        let cornix = try XCTUnwrap(presets[.cornixLP42])
+        let geometry = LayoutGeometry(keys: cornix.keys)
+        let expectedSize = CGSize(
+            width: LayoutGeometry.defaultUnitSize - 2 * LayoutGeometry.keyInsetRatio * LayoutGeometry.defaultUnitSize,
+            height: LayoutGeometry.defaultUnitSize - 2 * LayoutGeometry.keyInsetRatio * LayoutGeometry.defaultUnitSize
+        )
+        var referenceArea: CGFloat?
+        let rotatedIDs: Set<String> = ["LT1", "LT2", "RT0", "RT1"]
+
+        for key in cornix.keys {
+            // Every key, including the rotated thumb cluster, has the same
+            // unrotated keycap dimensions.
+            let keycapFrame = geometry.keycapFramePoints(for: key)
+            XCTAssertEqual(keycapFrame.width, expectedSize.width, accuracy: 0.0001, "\(key.id) width")
+            XCTAssertEqual(keycapFrame.height, expectedSize.height, accuracy: 0.0001, "\(key.id) height")
+
+            let metrics = geometry.keyCapRenderMetrics(for: key)
+            XCTAssertEqual(metrics.unrotatedSize.width, expectedSize.width, accuracy: 0.0001, "\(key.id) render width")
+            XCTAssertEqual(metrics.unrotatedSize.height, expectedSize.height, accuracy: 0.0001, "\(key.id) render height")
+
+            let bbox = geometry.rotatedKeycapFramePoints(for: key)
+            XCTAssertEqual(bbox.size.width, metrics.rotatedSize.width, accuracy: 0.0001)
+            XCTAssertEqual(bbox.size.height, metrics.rotatedSize.height, accuracy: 0.0001)
+
+            // Rotation does not move the key's center for the centered Cornix pivots.
+            let oldCell = geometry.cellFramePoints(for: key)
+            let renderCenter = geometry.rotatedKeycapCenterPoints(for: key)
+            XCTAssertEqual(renderCenter.x, oldCell.midX, accuracy: 0.0001, "\(key.id) center x")
+            XCTAssertEqual(renderCenter.y, oldCell.midY, accuracy: 0.0001, "\(key.id) center y")
+
+            let radians = key.r * .pi / 180
+            let expectedBBoxSide = expectedSize.width * CGFloat(abs(cos(radians)) + abs(sin(radians)))
+            let expectedWidth = abs(sin(radians)) < 1e-9 ? expectedSize.width : expectedBBoxSide
+            if rotatedIDs.contains(key.id) {
+                XCTAssertNotEqual(key.r, 0, "\(key.id) must remain rotated")
+                // Same keycap size means the bounding box grows exactly by the
+                // rotation projection rather than the keycap being resized.
+                XCTAssertEqual(metrics.rotatedSize.width, expectedBBoxSide, accuracy: 0.01, "\(key.id) rotated bbox width")
+                XCTAssertEqual(metrics.rotatedSize.height, expectedBBoxSide, accuracy: 0.01, "\(key.id) rotated bbox height")
+            } else {
+                XCTAssertEqual(metrics.rotatedSize.width, expectedSize.width, accuracy: 0.0001, "\(key.id) unrotated width")
+                XCTAssertEqual(metrics.rotatedSize.height, expectedSize.height, accuracy: 0.0001, "\(key.id) unrotated height")
+                XCTAssertEqual(expectedWidth, expectedSize.width, accuracy: 0.0001)
+            }
+
+            // The explicit rotated shape path fills its axis-aligned bounding box
+            // and preserves the keycap area (no bbox-based enlargement).
+            let cornerRadius = min(LayoutGeometry.defaultUnitSize * 0.17, expectedSize.width * 0.26)
+            let shape = KeyCapShape(metrics: metrics, cornerRadius: cornerRadius)
+            let pathRect = CGRect(origin: .zero, size: metrics.rotatedSize)
+            let path = shape.path(in: pathRect)
+            XCTAssertFalse(path.isEmpty, "\(key.id) path empty")
+            let pathBounds = path.boundingRect
+            XCTAssertEqual(pathBounds.minX, pathRect.minX, accuracy: 0.01, "\(key.id) path minX")
+            XCTAssertEqual(pathBounds.minY, pathRect.minY, accuracy: 0.01, "\(key.id) path minY")
+            XCTAssertEqual(pathBounds.width, pathRect.width, accuracy: 0.01, "\(key.id) path width")
+            XCTAssertEqual(pathBounds.height, pathRect.height, accuracy: 0.02, "\(key.id) path height")
+
+            let area = sampledArea(of: path, in: pathRect, step: 1.0)
+            if let referenceArea {
+                XCTAssertEqual(area, referenceArea, accuracy: max(40, referenceArea * 0.04), "\(key.id) rendered keycap area")
+            } else {
+                referenceArea = area
+            }
+        }
+
+        // Explicitly confirm the rotated thumb paths are actually rotated (the
+        // old bug rendered them as axis-aligned enlarged bounding boxes).
+        let lt2 = try XCTUnwrap(cornix.key(id: "LT2"))
+        let lt2Metrics = geometry.keyCapRenderMetrics(for: lt2)
+        let lt2Shape = KeyCapShape(
+            metrics: lt2Metrics,
+            cornerRadius: min(LayoutGeometry.defaultUnitSize * 0.17, expectedSize.width * 0.26)
+        )
+        let lt2Path = lt2Shape.path(in: CGRect(origin: .zero, size: lt2Metrics.rotatedSize))
+        let center = CGPoint(x: lt2Metrics.rotatedSize.width / 2, y: lt2Metrics.rotatedSize.height / 2)
+        XCTAssertTrue(lt2Path.contains(center))
+        // A point near the unrotated square's corner is outside once rotated 16°,
+        // while it would be inside an axis-aligned enlarged keycap.
+        let unrotatedCornerProbe = CGPoint(
+            x: center.x + lt2Metrics.unrotatedSize.width / 2 - 3,
+            y: center.y - lt2Metrics.unrotatedSize.height / 2 + 3
+        )
+        XCTAssertFalse(lt2Path.contains(unrotatedCornerProbe), "LT2 must be drawn rotated, not as an enlarged axis-aligned square")
+        let rotatedCornerProbe = CGPoint(
+            x: center.x + lt2Metrics.unrotatedSize.width / 2 - 5,
+            y: center.y - 5
+        )
+        XCTAssertTrue(lt2Path.contains(rotatedCornerProbe), "rotated keycap interior should stay filled")
+    }
+
+    private func sampledArea(of path: Path, in rect: CGRect, step: CGFloat) -> CGFloat {
+        var inside = 0
+        var y = rect.minY + step / 2
+        while y < rect.maxY {
+            var x = rect.minX + step / 2
+            while x < rect.maxX {
+                if path.contains(CGPoint(x: x, y: y)) { inside += 1 }
+                x += step
+            }
+            y += step
+        }
+        return CGFloat(inside) * step * step
     }
 }

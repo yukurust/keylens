@@ -5,6 +5,9 @@ import Foundation
 public enum VialProtocol {
     public static let reportLength = 32
     public static let bufferFetchChunk = 28
+    public static let vialDefinitionBlockSize = 32
+    public static let maxVialDefinitionSize = 65_536
+    public static let xzMagic: [UInt8] = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]
 
     public static let commandViaGetProtocolVersion: UInt8 = 0x01
     public static let commandViaGetKeyboardValue: UInt8 = 0x02
@@ -14,7 +17,11 @@ public enum VialProtocol {
     public static let commandViaGetLayerCount: UInt8 = 0x11
     public static let commandViaKeymapGetBuffer: UInt8 = 0x12
     public static let commandViaVialPrefix: UInt8 = 0xFE
+    public static let viaLayoutOptions: UInt8 = 0x02
     public static let viaSwitchMatrixState: UInt8 = 0x03
+    public static let vialGetKeyboardID: UInt8 = 0x00
+    public static let vialGetSize: UInt8 = 0x01
+    public static let vialGetDefinition: UInt8 = 0x02
     public static let vialGetUnlockStatus: UInt8 = 0x05
     public static let vialUnlockStart: UInt8 = 0x06
     public static let vialUnlockPoll: UInt8 = 0x07
@@ -46,6 +53,40 @@ public enum VialProtocol {
         paddedReport([commandViaGetKeyboardValue, viaSwitchMatrixState])
     }
 
+    /// VIA `02 02` layout options query (`VIA_LAYOUT_OPTIONS`). Returns a 4-byte
+    /// big-endian bitmask at bytes `2..<6`.
+    public static func layoutOptionsRequest() -> [UInt8] {
+        paddedReport([commandViaGetKeyboardValue, viaLayoutOptions])
+    }
+
+    /// Vial `fe 00` get-keyboard-id request (`CMD_VIAL_GET_KEYBOARD_ID`).
+    /// Replies with 4-byte little-endian Vial protocol version + 8-byte UID.
+    public static func vialGetKeyboardIDRequest() -> [UInt8] {
+        paddedReport([commandViaVialPrefix, vialGetKeyboardID])
+    }
+
+    /// Vial `fe 01` get-size request (`CMD_VIAL_GET_SIZE`).
+    /// Replies with 4-byte little-endian byte length of the XZ-compressed
+    /// `vial.json` keyboard definition stored in firmware flash.
+    public static func vialGetSizeRequest() -> [UInt8] {
+        paddedReport([commandViaVialPrefix, vialGetSize])
+    }
+
+    /// Vial `fe 02` get-definition request (`CMD_VIAL_GET_DEFINITION`).
+    /// Requests one 32-byte block (`page`, 32-bit little-endian) of the
+    /// XZ-compressed `vial.json` definition.
+    public static func vialGetDefinitionRequest(page: Int) -> [UInt8] {
+        let clamped = UInt32(max(0, min(page, 0xFFFF)))
+        return paddedReport([
+            commandViaVialPrefix,
+            vialGetDefinition,
+            UInt8(clamped & 0xFF),
+            UInt8((clamped >> 8) & 0xFF),
+            UInt8((clamped >> 16) & 0xFF),
+            UInt8((clamped >> 24) & 0xFF)
+        ])
+    }
+
     /// Vial `fe 05` get-unlock-status request. KeyLens never starts the unlock
     /// flow (`fe 06` / `fe 07`) itself; Headmouse prompts and performs the
     /// physical A + S hold, while KeyLens only observes the unlock state.
@@ -61,6 +102,10 @@ public enum VialProtocol {
     public enum ResponseExpectation: Equatable, Sendable {
         case any
         case unlockStatus
+        case vialKeyboardID
+        case vialDefinitionSize
+        case vialDefinitionBlock(page: Int, expectedLength: Int)
+        case layoutOptions
         case layerCount
         case keymapChunk(offset: Int)
         case matrix(rows: Int, cols: Int)
@@ -74,6 +119,49 @@ public enum VialProtocol {
             // Vial unlock status/ poll replies start `[unlocked, in_progress, ...]`.
             guard report.count >= 2 else { return false }
             return report[0] <= 1 && report[1] <= 1
+        case .vialKeyboardID:
+            guard report.count >= 12 else { return false }
+            let version = UInt32(report[0])
+                | (UInt32(report[1]) << 8)
+                | (UInt32(report[2]) << 16)
+                | (UInt32(report[3]) << 24)
+            guard version <= 16 else { return false }
+            if report.count > 12, !report[12...].allSatisfy({ $0 == 0 }) {
+                return false
+            }
+            return true
+        case .vialDefinitionSize:
+            guard report.count >= 4 else { return false }
+            guard let size = decodeVialDefinitionSize(report: report),
+                  size >= 16, size <= maxVialDefinitionSize else {
+                return false
+            }
+            if report.count > 4, !report[4...].allSatisfy({ $0 == 0 }) {
+                return false
+            }
+            return true
+        case .vialDefinitionBlock(let page, let expectedLength):
+            guard report.count >= vialDefinitionBlockSize else { return false }
+            if page == 0 {
+                return report.prefix(xzMagic.count).elementsEqual(xzMagic)
+            }
+            // Reject obvious concurrent Vial unlock-status broadcasts (`[0/1, 0/1, ..., 0xFF...]`).
+            if report[0] <= 1 && report[1] <= 1 && report[8..<vialDefinitionBlockSize].allSatisfy({ $0 == 0xFF }) {
+                return false
+            }
+            // Reject obvious concurrent VIA matrix broadcasts (`[0x02, 0x03, 8-byte matrix, 0x00...]`)
+            // when this definition page carries more than 10 compressed bytes.
+            if expectedLength > 10
+                && report[0] == commandViaGetKeyboardValue
+                && report[1] == viaSwitchMatrixState
+                && report[10..<vialDefinitionBlockSize].allSatisfy({ $0 == 0 }) {
+                return false
+            }
+            return true
+        case .layoutOptions:
+            return report.count >= 6
+                && report[0] == commandViaGetKeyboardValue
+                && report[1] == viaLayoutOptions
         case .layerCount:
             return report.count >= 2 && report[0] == commandViaGetLayerCount
         case .keymapChunk(let offset):
@@ -91,6 +179,66 @@ public enum VialProtocol {
                 && report[0] == commandViaGetKeyboardValue
                 && report[1] == viaSwitchMatrixState
         }
+    }
+
+    public struct KeyboardIdentity: Equatable, Sendable {
+        public let vialProtocol: UInt32
+        public let keyboardUID: UInt64
+
+        public init(vialProtocol: UInt32, keyboardUID: UInt64) {
+            self.vialProtocol = vialProtocol
+            self.keyboardUID = keyboardUID
+        }
+    }
+
+    /// Decodes `CMD_VIAL_GET_KEYBOARD_ID` (`fe 00`): 4-byte LE protocol version +
+    /// 8-byte LE keyboard UID.
+    public static func decodeKeyboardID(report: [UInt8]) -> KeyboardIdentity? {
+        guard report.count >= 12 else { return nil }
+        let version = UInt32(report[0])
+            | (UInt32(report[1]) << 8)
+            | (UInt32(report[2]) << 16)
+            | (UInt32(report[3]) << 24)
+        var uid: UInt64 = 0
+        for index in 0..<8 {
+            uid |= UInt64(report[4 + index]) << UInt64(index * 8)
+        }
+        return KeyboardIdentity(vialProtocol: version, keyboardUID: uid)
+    }
+
+    /// Decodes `CMD_VIAL_GET_SIZE` (`fe 01`): 4-byte little-endian compressed
+    /// `vial.json` size.
+    public static func decodeVialDefinitionSize(report: [UInt8]) -> Int? {
+        guard report.count >= 4 else { return nil }
+        let raw = UInt32(report[0])
+            | (UInt32(report[1]) << 8)
+            | (UInt32(report[2]) << 16)
+            | (UInt32(report[3]) << 24)
+        guard raw > 0, raw <= UInt32(maxVialDefinitionSize) else { return nil }
+        return Int(raw)
+    }
+
+    /// Decodes `VIA_LAYOUT_OPTIONS` (`02 02`): 4-byte big-endian bitmask at bytes `2..<6`.
+    public static func decodeLayoutOptions(report: [UInt8]) -> UInt32? {
+        guard report.count >= 6,
+              report[0] == commandViaGetKeyboardValue,
+              report[1] == viaLayoutOptions else {
+            return nil
+        }
+        return (UInt32(report[2]) << 24)
+            | (UInt32(report[3]) << 16)
+            | (UInt32(report[4]) << 8)
+            | UInt32(report[5])
+    }
+
+    /// Decompresses the XZ/LZMA-compressed `vial.json` payload fetched via
+    /// `CMD_VIAL_GET_SIZE` / `CMD_VIAL_GET_DEFINITION` using Foundation's native
+    /// `.lzma` codec (which supports standard XZ streams `FD 37 7A 58 5A 00`).
+    public static func decompressVialDefinition(_ compressed: Data) throws -> Data {
+        guard !compressed.isEmpty else {
+            throw RawHIDError.malformedResponse
+        }
+        return try (compressed as NSData).decompressed(using: .lzma) as Data
     }
 
     /// VIA_GET_LAYER_COUNT response: `[0x11, layerCount, ...]`.
@@ -237,6 +385,10 @@ public enum VialKeycodeDecoder {
         // QK_MOMENTARY: 0x5220 + layer
         if (0x5220...0x522F).contains(value) {
             return "MO(\(Int(value - 0x5220)))"
+        }
+        // QK_DEF_LAYER: 0x5240 + layer
+        if (0x5240...0x524F).contains(value) {
+            return "DF(\(Int(value - 0x5240)))"
         }
         // QK_TOGGLE_LAYER: 0x5260 + layer
         if (0x5260...0x526F).contains(value) {

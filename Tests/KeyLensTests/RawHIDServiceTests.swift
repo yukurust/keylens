@@ -591,4 +591,86 @@ final class RawHIDServiceTests: XCTestCase {
         XCTAssertEqual(transport.stats.matchedReportCount, 0)
         transport.stop()
     }
+
+    func testRawHIDServiceFetchesVialPhysicalDefinitionEvenWhileLockedWithInterleavedNoise() async throws {
+        let transport = MockRawHIDTransport()
+        let service = VialRawHIDService(
+            transport: transport,
+            rows: 8,
+            cols: 7,
+            pollInterval: 0.01,
+            unlockCheckInterval: 0.05
+        )
+        let definitionJSON = """
+        {
+          "name": "Cornix Test",
+          "matrix": { "rows": 8, "cols": 7 },
+          "layouts": {
+            "labels": [["Firmware Version", "V1.12"]],
+            "keymap": [
+              ["0,0", "0,1"],
+              [{"r": 11.93, "rx": 5, "ry": 4.75, "x": -0.5, "y": -1.05}, "3,4"],
+              [{"r": 23, "x": 0.5, "y": -1.05}, "3,5"]
+            ]
+          }
+        }
+        """
+        let compressed = try (Data(definitionJSON.utf8) as NSData).compressed(using: .lzma) as Data
+        let compressedBytes = Array(compressed)
+        let matrixNoise = makeMatrixReport(pressedPositions: [MatrixPosition(row: 0, col: 0)])
+        let unlockNoise = lockedStatusReport()
+
+        transport.handler = { request in
+            switch request[0] {
+            case 0xFE where request[1] == 0x01: // CMD_VIAL_GET_SIZE
+                transport.deliver(unlockNoise)
+                let size = UInt32(compressedBytes.count)
+                let reply: [UInt8] = [
+                    UInt8(size & 0xFF),
+                    UInt8((size >> 8) & 0xFF),
+                    UInt8((size >> 16) & 0xFF),
+                    UInt8((size >> 24) & 0xFF)
+                ] + [UInt8](repeating: 0, count: 28)
+                return .success(reply)
+            case 0xFE where request[1] == 0x02: // CMD_VIAL_GET_DEFINITION
+                let page = Int(request[2]) | (Int(request[3]) << 8)
+                if page == 0 {
+                    transport.deliver(unlockNoise)
+                    transport.deliver(matrixNoise)
+                } else {
+                    transport.deliver(unlockNoise)
+                }
+                let start = page * 32
+                let end = min(start + 32, compressedBytes.count)
+                var block = start < end ? Array(compressedBytes[start..<end]) : []
+                if block.count < 32 {
+                    block.append(contentsOf: [UInt8](repeating: 0, count: 32 - block.count))
+                }
+                return .success(block)
+            case 0xFE where request[1] == 0x05: // Locked!
+                return .success(self.lockedStatusReport())
+            default:
+                return .failure(.malformedResponse)
+            }
+        }
+
+        var fetchedDef: VialKeyboardDefinition?
+        service.onDefinitionFetched = { fetchedDef = $0 }
+
+        service.setMonitoringEnabled(true)
+        transport.simulateConnect(.cornixLP)
+        let gotDef = await waitUntil(timeout: 2.0) { fetchedDef != nil && service.vialLockState.isLocked }
+        XCTAssertTrue(gotDef, "physical definition should be fetched even while Vial is locked")
+        let def = try XCTUnwrap(fetchedDef)
+        XCTAssertEqual(def.name, "Cornix Test")
+        XCTAssertEqual(def.rows, 8)
+        XCTAssertEqual(def.cols, 7)
+        XCTAssertEqual(def.activeKeys().count, 4)
+        XCTAssertEqual(service.definitionFetchSuccessCount, 1)
+        XCTAssertEqual(service.lastDefinitionKeyCount, 4)
+        XCTAssertTrue(service.diagnosticsText.contains("物理配置 Vial HID（4キー・8x7）"))
+        // 0-bit Firmware Version label must not trigger a VIA_LAYOUT_OPTIONS (0x02 0x02) query.
+        XCTAssertEqual(transport.requests.filter { $0[0] == 0x02 }.count, 0)
+        service.setMonitoringEnabled(false)
+    }
 }
