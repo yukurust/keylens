@@ -120,7 +120,7 @@ public struct PermissionGuideView: View {
             Text("入力監視 · " + (unknown ? "未確認" : "未許可")).font(.headline)
             Text("他のアプリで押したキーを表示するには、入力監視の許可が必要です。")
             Text(unknown ? "許可を求める画面でシステム設定を開き、KeyLens をオンにします。" :
-                    "「入力監視」で KeyLens をオンにします。一覧にない場合は「＋」で起動中の KeyLens.app を追加してください。")
+                    "一覧に KeyLens があればオンにします。なければ小窓のアイコンを一覧にドラッグするか、「＋」から追加してください。")
             Text(controls.feedback.isEmpty ? "再起動を求められたら、KeyLens を開き直してください。" : controls.feedback)
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -269,6 +269,7 @@ final class PermissionPanel: NSPanel {
 
     override func becomeKey() {
         super.becomeKey()
+        controls?.inputHelper.stop()
         controls?.model.checkGuidePermission()
     }
 }
@@ -318,6 +319,7 @@ public final class PermissionGuideWindowController: NSWindowController {
     }
 
     public override func close() {
+        (window as? PermissionPanel)?.controls?.inputHelper.stop()
         window?.contentView = nil
         super.close()
         window = nil

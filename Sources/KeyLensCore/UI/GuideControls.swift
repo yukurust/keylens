@@ -98,6 +98,7 @@ final class GuideControls: ObservableObject {
         feedback = ""
     }
 
+    let inputHelper = InputMonitoringHelper()
     var yieldToSystem: () -> Void = {}
     var openSettings: @MainActor () -> Bool = SystemSettingsLauncher.openInputMonitoringSettings
     var revealApp: () -> Void = {
@@ -106,7 +107,13 @@ final class GuideControls: ObservableObject {
 
     func showSettings() {
         yieldToSystem()
-        feedback = openSettings() ? "" : "システム設定 → プライバシーとセキュリティ → 入力監視を開いてください。"
+        if openSettings() {
+            feedback = ""
+            inputHelper.begin(model: model)
+        } else {
+            inputHelper.stop()
+            feedback = "システム設定 → プライバシーとセキュリティ → 入力監視を開いてください。"
+        }
     }
 
     var needsCornix: Bool {
@@ -142,6 +149,7 @@ final class GuideControls: ObservableObject {
                 if model.inputMonitoringStatus == .unknown {
                     yieldToSystem()
                     model.requestInputMonitoringPermission()
+                    inputHelper.begin(model: model)
                     if model.inputMonitoringStatus == .unknown {
                         feedback = "確認画面が出ない場合は「システム設定を開く」を押してください。"
                     }
