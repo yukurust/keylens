@@ -41,6 +41,10 @@ public struct PermissionGuideView: View {
             Spacer(minLength: 0)
             switch controls.step {
             case .permission: permission
+            case .test where model.isInputSuppressed, .recovery where model.isInputSuppressed:
+                title(model.privacyStatus)
+                Text("打鍵表示が再開すると Shift を確認できます。")
+                button(.later, "確認をスキップ")
             case .test: test
             case .recovery: recovery
             case .options: options

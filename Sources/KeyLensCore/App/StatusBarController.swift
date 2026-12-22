@@ -102,6 +102,7 @@ public final class StatusMenuBuilder: NSObject {
     }
 
     public func rebuild(_ menu: NSMenu) {
+        model.refreshPrivacy()
         menu.removeAllItems()
         menu.autoenablesItems = false
 
@@ -143,8 +144,11 @@ public final class StatusMenuBuilder: NSObject {
             guard let self else { return }
             SettingsWindowController.shared.show(model: self.model, tab: .general)
         })
-        menu.addItem(actionItem("表示を試す", enabled: !model.positionAdjustmentEnabled) { [weak self] in
-            self?.model.fadeController.showBriefly()
+        menu.addItem(actionItem("表示を試す", enabled: !model.isInputSuppressed && !model.positionAdjustmentEnabled) { [weak self] in
+            guard let model = self?.model else { return }
+            model.refreshPrivacy()
+            guard !model.isInputSuppressed, !model.positionAdjustmentEnabled else { return }
+            model.fadeController.showBriefly()
         })
 
         let adjustmentItem = actionItem(

@@ -39,7 +39,10 @@ public final class AppModel: ObservableObject {
     var inputContext: (() -> InputContext)?
     var privacyTimer: Timer?
 
+    let privateInputCleared = PassthroughSubject<Void, Never>()
+
     private func clearPrivateInput() {
+        privateInputCleared.send()
         panelController?.hideImmediately()
         rawHIDService.discardPrivateMatrix()
         previewPressedKeyIDs.removeAll()
@@ -454,7 +457,6 @@ public final class AppModel: ObservableObject {
     }
 
     public func stop() {
-        tapDelay.cancel()
         privacyTimer?.invalidate()
         hasStarted = false
         cancelSourceProbe()
@@ -465,11 +467,10 @@ public final class AppModel: ObservableObject {
             cornixReportCounter?.invalidate()
         }
         keyboardMonitor.stop()
-        fadeController.reset()
         if positionAdjustmentEnabled {
             panelController?.persistCurrentPosition(using: positionStore)
         }
-        updateRawHIDPolling()
+        clearPrivateInput()
     }
 
     public func attachPanelController(_ controller: PanelController) {
@@ -620,8 +621,7 @@ public final class AppModel: ObservableObject {
         if wasGranted {
             keyboardMonitor.stop()
             rawHIDService.setMonitoringEnabled(false)
-            clearHeldInputStateForLayoutSwitch()
-            fadeController.reset()
+            clearPrivateInput()
         }
         if status.isGranted {
             keyboardMonitor.start()
@@ -992,7 +992,10 @@ public final class AppModel: ObservableObject {
             if previous.isEmpty, positions.count == 1, let key = positions.first,
                QMKKeycodeInterpreter.parse(resolver.keycode(at: key, layer: currentLayer)).isLayerTap {
                 tapDelay.begin(key) { [weak self] in
-                    guard let self, self.activeLayoutID == .cornixLP42 else { return }
+                    guard let self else { return }
+                    self.refreshPrivacy()
+                    guard !self.isInputSuppressed, !self.modifiersOnly,
+                          self.activeLayoutID == .cornixLP42 else { return }
                     self.cornixLayerState.updateRawMatrix([key])
                     self.refreshPresentation()
                 }
@@ -1275,7 +1278,8 @@ public final class AppModel: ObservableObject {
             try? await Task.sleep(nanoseconds: nanoseconds)
             guard !Task.isCancelled, let self else { return }
             self.sourceProbeTask = nil
-            guard self.layoutSelection == .automatic,
+            self.refreshPrivacy()
+            guard !self.isInputSuppressed, self.layoutSelection == .automatic,
                   self.activeLayoutID == .cornixLP42,
                   self.vialRawHIDEnabled,
                   self.rawHIDConnected,

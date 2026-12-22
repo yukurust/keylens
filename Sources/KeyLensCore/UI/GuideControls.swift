@@ -73,8 +73,14 @@ final class GuideControls: ObservableObject {
             self?.restarted = false
             self?.move(to: status.isGranted ? .test : .permission)
         }.store(in: &subscriptions)
+        model.privateInputCleared.sink { [weak self] in
+            guard let self else { return }
+            received = false
+            restarted = false
+            if step == .test || step == .recovery { move(to: .test) }
+        }.store(in: &subscriptions)
         model.guideShiftPressed.sink { [weak self] in
-            guard let self, step == .test || step == .recovery else { return }
+            guard let self, !self.model.isInputSuppressed, step == .test || step == .recovery else { return }
             received = true
             feedback = ""
             if step == .recovery { move(to: .test) }
@@ -101,7 +107,10 @@ final class GuideControls: ObservableObject {
     }
 
     var actions: [GuideAction] {
-        switch step {
+        if model.isInputSuppressed && (step == .test || step == .recovery) {
+            return [.later, .close]
+        }
+        return switch step {
         case .permission: [.primary, .refresh, .alternative, .close]
         case .test: (received ? [.primary] : []) + [.help, .later, .close]
         case .recovery: (received ? (needsCornix ? [.reconnect, .reset] : [.reset]) : [.restart]) + [.retry, .later, .close]
@@ -116,6 +125,7 @@ final class GuideControls: ObservableObject {
     }
 
     func perform(_ action: GuideAction) {
+        model.refreshPrivacy()
         guard actions.contains(action) else { return }
         switch action {
         case .close, .finish: onClose()
