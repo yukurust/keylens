@@ -14,23 +14,28 @@ enum OverlayTheme: String, CaseIterable {
     case system = "システムに合わせる"
     case light = "ライト"
     case dark = "ダーク"
+
+    var appearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
 }
 
 extension AppModel {
     var overlayTheme: OverlayTheme {
         get { OverlayTheme(rawValue: defaults.string(forKey: "keylens.overlayTheme") ?? "") ?? .system }
         set {
+            objectWillChange.send()
             defaults.set(newValue.rawValue, forKey: "keylens.overlayTheme")
             applyOverlayTheme()
         }
     }
 
     func applyOverlayTheme() {
-        panelController?.panel.appearance = switch overlayTheme {
-        case .system: nil
-        case .light: NSAppearance(named: .aqua)
-        case .dark: NSAppearance(named: .darkAqua)
-        }
+        panelController?.panel.appearance = overlayTheme.appearance
     }
 
     func placeOverlayAtTop() {

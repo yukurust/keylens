@@ -72,6 +72,7 @@ struct KeyCapView: View {
     let layerStyle: CornixStyle?
     let changed: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var outlinesPress = false
 
     private var cornerRadius: CGFloat {
         min(
@@ -166,6 +167,11 @@ struct KeyCapView: View {
                     )
                 }
             }
+            // Glass loses its tint in inactive windows. Keep the miniature readable.
+            if outlinesPress && presentation.isPressed {
+                keyShape.stroke(presentation.isLayerActiveSource ? BrandPalette.overlayLayerTint : Color.primary,
+                                lineWidth: 3)
+            }
         }
         .position(x: center.x, y: center.y)
         .animation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.78), value: presentation.isPressed)
@@ -189,7 +195,6 @@ struct KeyCapView: View {
 
 /// SwiftUI view hosted in the borderless transparent panel.
 public struct KeyboardOverlayView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var model: AppModel
 
     public init(model: AppModel) {
@@ -197,21 +202,46 @@ public struct KeyboardOverlayView: View {
     }
 
     public var body: some View {
-        let preset = model.currentPreset
+        KeyboardCanvas(
+            preset: model.currentPreset,
+            presentations: model.presentations,
+            isVisible: !model.isInputSuppressed && (model.isOverlayShown || model.positionAdjustmentEnabled),
+            suppressed: model.isInputSuppressed,
+            style: model.activeLayoutID == .cornixLP42 ? model.cornixStyles[model.layerStatus.index, default: .init()] : nil,
+            layerIndex: model.layerStatus.index,
+            layerName: model.layerStatus.name,
+            changedIDs: model.cornixChanges.ids
+        )
+        .allowsHitTesting(model.positionAdjustmentEnabled)
+    }
+}
+
+/// Value-only rendering shared by the panel and the settings example.
+struct KeyboardCanvas: View {
+    let preset: KeyLayoutPreset
+    let presentations: [KeyPresentation]
+    let isVisible: Bool
+    var suppressed = false
+    var style: CornixStyle?
+    var layerIndex = 0
+    var layerName = ""
+    var changedIDs = Set<String>()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var outlinesPress = false
+
+    var body: some View {
         let geometry = LayoutGeometry(keys: preset.keys)
         let size = geometry.canvasSizePoints()
         let presentationsByID = Dictionary(
-            model.presentations.map { ($0.keyID, $0) },
+            presentations.map { ($0.keyID, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let isVisible = !model.isInputSuppressed && (model.isOverlayShown || model.positionAdjustmentEnabled)
         let spacing = geometry.glassContainerSpacing
-        let style = model.activeLayoutID == .cornixLP42 ? model.cornixStyles[model.layerStatus.index, default: .init()] : nil
 
         GlassEffectContainer(spacing: spacing) {
             ZStack(alignment: .topLeading) {
-                if let style, model.layerStatus.index > 0 || !style.name.isEmpty {
-                    Text("L\(model.layerStatus.index)  \(model.layerStatus.name)")
+                if let style, layerIndex > 0 || !style.name.isEmpty {
+                    Text("L\(layerIndex)  \(layerName)")
                         .font(.system(size: geometry.unitSize * 0.28, weight: .semibold, design: .rounded))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
@@ -233,7 +263,8 @@ public struct KeyboardOverlayView: View {
                         center: center,
                         unitSize: geometry.unitSize,
                         layerStyle: style,
-                        changed: model.cornixChanges.ids.contains(key.id)
+                        changed: changedIDs.contains(key.id),
+                        outlinesPress: outlinesPress
                     )
                 }
             }
@@ -244,13 +275,12 @@ public struct KeyboardOverlayView: View {
         .scaleEffect(isVisible || reduceMotion ? 1 : 0.965, anchor: .bottom)
         .blur(radius: isVisible || reduceMotion ? 0 : 4)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: isVisible)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.activeLayoutID)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: preset.presetId)
         .transaction { transaction in
-            if reduceMotion || model.isInputSuppressed {
+            if reduceMotion || suppressed {
                 transaction.animation = nil
                 transaction.disablesAnimations = true
             }
         }
-        .allowsHitTesting(model.positionAdjustmentEnabled)
     }
 }
