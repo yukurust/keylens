@@ -101,6 +101,10 @@ public final class StatusMenuBuilder: NSObject {
 
         if !model.isPermissionGranted {
             menu.addItem(infoItem("入力監視が未許可です"))
+            menu.addItem(actionItem("権限の案内を表示…") { [weak self] in
+                guard let self else { return }
+                PermissionGuideWindowController.shared.show(model: self.model)
+            })
             if model.inputMonitoringStatus == .unknown {
                 menu.addItem(actionItem("許可をリクエスト") { [weak self] in
                     guard let self else { return }
@@ -110,10 +114,6 @@ public final class StatusMenuBuilder: NSObject {
             menu.addItem(actionItem("システム設定を開く（入力監視）") { [weak self] in
                 guard let self else { return }
                 PermissionGuideWindowController.shared.show(model: self.model, action: .settings)
-            })
-            menu.addItem(actionItem("権限の案内を表示…") { [weak self] in
-                guard let self else { return }
-                PermissionGuideWindowController.shared.show(model: self.model)
             })
             menu.addItem(.separator())
         }
@@ -128,12 +128,9 @@ public final class StatusMenuBuilder: NSObject {
             guard let self else { return }
             SettingsWindowController.shared.show(model: self.model, tab: .general)
         })
-        menu.addItem(actionItem("このアプリについて…") { [weak self] in
-            guard let self else { return }
-            SettingsWindowController.shared.show(model: self.model, tab: .about)
+        menu.addItem(actionItem("表示を試す", enabled: !model.positionAdjustmentEnabled) { [weak self] in
+            self?.model.fadeController.showBriefly()
         })
-
-        menu.addItem(.separator())
 
         let adjustmentItem = actionItem(
             "表示位置を調整（ドラッグで移動）",
@@ -295,6 +292,13 @@ public final class StatusMenuBuilder: NSObject {
             guard let self else { return }
             PermissionGuideWindowController.shared.show(model: self.model)
         })
+        menu.addItem(actionItem("このアプリについて…") { [weak self] in
+            guard let self else { return }
+            SettingsWindowController.shared.show(model: self.model, tab: .about)
+        })
+
+        menu.addItem(.separator())
+
         menu.addItem(actionItem("終了", keyEquivalent: "q", modifiers: .command) {
             NSApp.terminate(nil)
         })
