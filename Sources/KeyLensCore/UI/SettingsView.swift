@@ -31,6 +31,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 
 @MainActor
 final class SettingsNavigation: ObservableObject {
+    @Published var query = ""
     @Published var tab: SettingsTab
 
     init(tab: SettingsTab = .general) {
@@ -53,18 +54,38 @@ public struct SettingsView: View {
         _navigation = StateObject(wrappedValue: navigation)
     }
 
+    private var visibleTabs: [SettingsTab] {
+        let query = navigation.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SettingsTab.allCases.filter { tab in
+            let topics: String = switch tab {
+            case .general: "権限 入力監視 キーボード レイアウト クイック設定"
+            case .appearance: "位置 フェードアウト 手動レイヤー ハイライト"
+            case .integrations: "Vial Raw HID Karabiner JSON 診断"
+            case .about: "KeyLens バージョン 特徴 プライバシー ライセンス"
+            }
+            return query.isEmpty || (tab.title + " " + topics).localizedStandardContains(query)
+        }
+    }
+
     public var body: some View {
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 212)
-            Rectangle()
-                .fill(BrandPalette.separator)
-                .frame(width: 1)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(BrandPalette.windowBackground)
+                .clipShape(.rect(cornerRadius: 14))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14)
+                        .strokeBorder(BrandPalette.cardBorder, lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
+                .padding([.top, .trailing, .bottom], 8)
         }
         .frame(minWidth: 780, minHeight: 560)
-        .background(BrandPalette.windowBackground)
+        .background(BrandPalette.frameTint)
+        .background(SettingsBackdrop())
+        .ignoresSafeArea(.container, edges: .top)
     }
 
     // MARK: - Sidebar
@@ -84,13 +105,47 @@ public struct SettingsView: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 18)
-            .padding(.top, 26)
+            .padding(.top, 42)
             .padding(.bottom, 16)
 
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .accessibilityHidden(true)
+                TextField("設定ページを検索", text: $navigation.query)
+                    .textFieldStyle(.plain)
+                    .onSubmit {
+                        if let tab = visibleTabs.first { select(tab) }
+                    }
+                if !navigation.query.isEmpty {
+                    Button { navigation.query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("検索をクリア")
+                }
+            }
+            .font(BrandTypography.body)
+            .foregroundStyle(BrandPalette.textSecondary)
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .background(BrandPalette.controlBackground, in: .rect(cornerRadius: 7))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(BrandPalette.controlBorder, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+
             VStack(spacing: 4) {
-                ForEach(SettingsTab.allCases) { tab in
+                if visibleTabs.isEmpty {
+                    Text("該当するページはありません")
+                        .font(BrandTypography.cardCaption)
+                        .foregroundStyle(BrandPalette.textSecondary)
+                }
+                ForEach(visibleTabs) { tab in
                     Button {
-                        navigation.tab = tab
+                        select(tab)
                     } label: {
                         HStack(spacing: 9) {
                             Image(systemName: tab.systemImage)
@@ -100,9 +155,7 @@ public struct SettingsView: View {
                                 .font(.system(size: 13, weight: navigation.tab == tab ? .semibold : .medium))
                             Spacer(minLength: 0)
                         }
-                        .foregroundStyle(navigation.tab == tab
-                            ? BrandPalette.selectionForeground
-                            : BrandPalette.textPrimary)
+                        .foregroundStyle(BrandPalette.textPrimary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(
@@ -114,6 +167,7 @@ public struct SettingsView: View {
                         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(navigation.tab == tab ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 10)
@@ -135,40 +189,46 @@ public struct SettingsView: View {
             .padding(.bottom, 18)
         }
         .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(BrandPalette.sidebarBackground)
+    }
+
+    private func select(_ tab: SettingsTab) {
+        navigation.tab = tab
+        navigation.query = ""
     }
 
     // MARK: - Content
 
     private var content: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(navigation.tab.title)
-                        .font(BrandTypography.paneTitle)
-                        .foregroundStyle(BrandPalette.textPrimary)
-                    Text(subtitle(for: navigation.tab))
-                        .font(BrandTypography.paneSubtitle)
-                        .foregroundStyle(BrandPalette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+        GeometryReader { geometry in
+            SettingsScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(navigation.tab.title)
+                            .font(BrandTypography.paneTitle)
+                            .foregroundStyle(BrandPalette.textPrimary)
+                        Text(subtitle(for: navigation.tab))
+                            .font(BrandTypography.paneSubtitle)
+                            .foregroundStyle(BrandPalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    switch navigation.tab {
+                    case .general:
+                        generalPane
+                    case .appearance:
+                        appearancePane
+                    case .integrations:
+                        integrationsPane
+                    case .about:
+                        aboutPane
+                    }
                 }
-                switch navigation.tab {
-                case .general:
-                    generalPane
-                case .appearance:
-                    appearancePane
-                case .integrations:
-                    integrationsPane
-                case .about:
-                    aboutPane
-                }
+                .padding(.horizontal, 32)
+                .padding(.top, 34)
+                .padding(.bottom, 30)
+                .frame(width: geometry.size.width, alignment: .leading)
             }
-            .padding(.horizontal, 28)
-            .padding(.top, 26)
-            .padding(.bottom, 30)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(BrandPalette.windowBackground)
+        .id(navigation.tab)
     }
 
     private func subtitle(for tab: SettingsTab) -> String {
@@ -235,7 +295,7 @@ public struct SettingsView: View {
                             .foregroundStyle(BrandPalette.textSecondary)
                     }
                     Spacer(minLength: 12)
-                    Picker("", selection: Binding(
+                    Picker("表示するレイアウト", selection: Binding(
                         get: { model.layoutSelection.rawValue },
                         set: { raw in
                             if let selection = LayoutSelection(rawValue: raw) {
@@ -640,7 +700,8 @@ public struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Toggle("", isOn: isOn)
+            Toggle(title, isOn: isOn)
+                .accessibilityHint(description)
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .tint(BrandPalette.toggleTint)
@@ -761,6 +822,61 @@ public struct SettingsView: View {
     }
 }
 
+private struct SettingsBackdrop: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+/// Own the scroll view so changes to SwiftUI content or the system scroller
+/// preference cannot reinstate a legacy gutter in this panel.
+private struct SettingsScrollView<Content: View>: NSViewRepresentable {
+    @ViewBuilder let content: () -> Content
+
+    final class FlippedClipView: NSClipView {
+        override var isFlipped: Bool { true }
+    }
+
+    final class PanelScrollView: NSScrollView {
+        override var scrollerStyle: NSScroller.Style {
+            get { .overlay }
+            set { super.scrollerStyle = .overlay }
+        }
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = PanelScrollView()
+        scroll.contentView = FlippedClipView()
+        scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
+        scroll.verticalScroller?.controlSize = .small
+
+        let document = NSHostingView(rootView: content())
+        document.sizingOptions = [.intrinsicContentSize]
+        document.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = document
+        let clip = scroll.contentView
+        NSLayoutConstraint.activate([
+            document.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            document.topAnchor.constraint(equalTo: clip.topAnchor),
+            document.widthAnchor.constraint(equalTo: clip.widthAnchor)
+        ])
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        (scroll.documentView as? NSHostingView<Content>)?.rootView = content()
+    }
+}
+
 /// Owns the Amical-inspired settings window. Reuses a single window and routes
 /// menu actions to a specific tab.
 @MainActor
@@ -777,12 +893,17 @@ public final class SettingsWindowController: NSWindowController {
     }
 
     public func show(model: AppModel, tab: SettingsTab = .general) {
+        navigation.query = ""
         navigation.tab = tab
         if window == nil {
             let hosting = NSHostingController(rootView: SettingsView(model: model, navigation: navigation))
             let newWindow = NSWindow(contentViewController: hosting)
             newWindow.title = "KeyLens 設定"
-            newWindow.styleMask = [.titled, .closable, .miniaturizable]
+            newWindow.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            newWindow.titleVisibility = .hidden
+            newWindow.titlebarAppearsTransparent = true
+            newWindow.backgroundColor = .clear
+            newWindow.isOpaque = false
             newWindow.setContentSize(NSSize(width: 840, height: 620))
             newWindow.minSize = NSSize(width: 780, height: 560)
             newWindow.isReleasedWhenClosed = false
