@@ -86,6 +86,22 @@ final class InputMonitoringHelperTests: XCTestCase {
         XCTAssertEqual(panel.instruction.stringValue, "入力監視の一覧にドラッグ")
         panel.card.onDrag?(frame.origin)
         XCTAssertNil(panel.highlight)
+        XCTAssertEqual(panel.instruction.stringValue, "入力監視の一覧内でドロップ")
+        panel.card.onDrag?(nil)
+        XCTAssertFalse(panel.card.ghost)
+        XCTAssertEqual(panel.instruction.stringValue, "入力監視の一覧にドラッグ")
+    }
+
+    func testUnknownListKeepsCardNearContentWithoutDefiningTarget() throws {
+        let screen = CGRect(x: 0, y: 0, width: 2294, height: 1490)
+        let settings = CGRect(x: 1444, y: 108, width: 740, height: 1240)
+        let card = try XCTUnwrap(InputMonitoringPanel.placement(settings: settings, screens: [screen]))
+        XCTAssertEqual(card.midX, 1930)
+        XCTAssertEqual(settings.maxY - card.maxY, 364)
+        let short = CGRect(x: 200, y: 100, width: 740, height: 480)
+        let compact = try XCTUnwrap(InputMonitoringPanel.placement(settings: short, screens: [screen]))
+        XCTAssertEqual(compact.minY, short.minY + 20)
+        XCTAssertTrue(short.contains(compact))
     }
 
     func testPlacementUsesSettingsDisplayAndKeepsListClear() throws {

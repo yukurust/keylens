@@ -81,14 +81,15 @@ final class DropHintView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let color = NSColor.controlAccentColor
         let frame = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
-        // Once inside the target, leave its outline to System Settings.
+        // A native drop outline is not guaranteed. Keep an inset dashed cue
+        // inside the list, leaving its outer edge free for any system border.
         color.withAlphaComponent(inside ? 0.045 : 0.11).setFill()
         frame.fill()
-        if !inside {
-            color.setStroke()
-            frame.lineWidth = 2
-            frame.stroke()
-        }
+        let outline = inside ? NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 5), xRadius: 8, yRadius: 8) : frame
+        if inside { outline.setLineDash([5, 4], count: 2, phase: 0) }
+        color.setStroke()
+        outline.lineWidth = inside ? 1.5 : 2
+        outline.stroke()
         let badge = CGRect(x: bounds.midX - 55, y: bounds.midY - 13, width: 110, height: 26)
         color.setFill()
         NSBezierPath(roundedRect: badge, xRadius: 13, yRadius: 13).fill()
@@ -186,7 +187,9 @@ final class InputMonitoringPanel: NSPanel {
         dragPoint = point
         card.ghost = point != nil
         let above = target.map { frame.maxY <= $0.minY && frame.midX >= $0.minX && frame.midX <= $0.maxX } ?? false
-        let text = point != nil ? "一覧の中でドロップ" : (above ? "上の一覧にドラッグ" : "入力監視の一覧にドラッグ")
+        let dragging = target == nil ? "入力監視の一覧内でドロップ" : "一覧の中でドロップ"
+        let text = point != nil ? dragging : (above ? "上の一覧にドラッグ" : "入力監視の一覧にドラッグ")
+        instruction.textColor = point != nil ? .controlAccentColor : .labelColor
         if instruction.stringValue != text { instruction.stringValue = text }
         defer { if ended { didEndDrag?() } }
         guard let target, let point else {
@@ -221,7 +224,11 @@ final class InputMonitoringPanel: NSPanel {
         guard bounds.width >= w, bounds.height >= h else { return nil }
         let x = min(max((list?.midX ?? settings.midX + 116) - w / 2, bounds.minX), bounds.maxX - w)
         // Reserve the native add/remove strip. Never cover an identified list.
-        let y = list.map { $0.minY - 36 - h } ?? settings.minY + 20
+        // The measured 740 pt Settings pane ends its three-row list 244 pt
+        // from the top. Allow for controls and two more rows. This estimate
+        // only positions the movable card and must never define a drop target.
+        let fallbackTop = max(settings.minY + 20 + h, settings.maxY - (244 + 36 + 2 * 42))
+        let y = list.map { $0.minY - 36 - h } ?? (fallbackTop - h)
         let desired = CGRect(x: x, y: y, width: w, height: h)
         if bounds.contains(desired) { return desired }
         // Never position a detached card on a neighbouring display.
