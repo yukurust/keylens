@@ -199,6 +199,10 @@ public struct SettingsView: View {
                     .foregroundStyle(BrandPalette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
+                    Button("権限の案内") {
+                        PermissionGuideWindowController.shared.show(model: model)
+                    }
+                    .buttonStyle(.brandSecondary)
                     if !model.isPermissionGranted {
                         Button("許可をリクエスト") {
                             model.requestInputMonitoringPermission()

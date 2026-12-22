@@ -514,8 +514,15 @@ public final class AppModel: ObservableObject {
     @discardableResult
     public func refreshPermissions() -> InputMonitoringAuthorization {
         let status = permission.currentStatus()
-        inputMonitoringStatus = status
+        if inputMonitoringStatus != status { inputMonitoringStatus = status }
         return status
+    }
+
+    func checkGuidePermission() {
+        let wasGranted = isPermissionGranted
+        if refreshPermissions().isGranted && !wasGranted {
+            restartInputMonitoring()
+        }
     }
 
     public func requestInputMonitoringPermission() {
