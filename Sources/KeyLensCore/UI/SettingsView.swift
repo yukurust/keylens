@@ -430,13 +430,14 @@ public struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
 
-            brandCard(title: "手動レイヤー") {
+            brandCard(title: model.activeLayoutID == .cornixLP42 && model.rawHIDConnected ? "切断時のレイヤー" : "手動レイヤー") {
                 HStack(spacing: 8) {
                     Button {
                         model.selectPreviousManualLayer()
                     } label: {
                         Image(systemName: "chevron.left")
                     }
+                    .accessibilityLabel("前のレイヤー")
                     .buttonStyle(.brandSecondary)
                     .disabled(model.layerCount <= 1)
 
@@ -458,13 +459,17 @@ public struct SettingsView: View {
                     } label: {
                         Image(systemName: "chevron.right")
                     }
+                    .accessibilityLabel("次のレイヤー")
                     .buttonStyle(.brandSecondary)
                     .disabled(model.layerCount <= 1)
                 }
-                Text("現在: \(model.currentLayerDisplayText)。レイヤー数は選択中のレイアウトに依存します（標準レイアウトは 1、Cornix LP は 10）。")
-                    .font(BrandTypography.cardCaption)
-                    .foregroundStyle(BrandPalette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if model.activeLayoutID == .cornixLP42 {
+                    CornixLayerControls(model: model)
+                } else {
+                    Text("表示中　\(model.currentLayerDisplayText)")
+                        .font(BrandTypography.cardCaption)
+                        .foregroundStyle(BrandPalette.textSecondary)
+                }
             }
 
             brandCard(title: "キーハイライト") {
