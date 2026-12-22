@@ -48,7 +48,7 @@ final class StatusBarControllerTests: XCTestCase {
         XCTAssertTrue(titles.contains("Karabiner-Elements 連携"))
         XCTAssertTrue(titles.contains("カスタムバインディング JSON を読み込む…"))
         XCTAssertTrue(titles.contains("状態と診断"))
-        XCTAssertTrue(titles.contains("権限と入力監視について…"))
+        XCTAssertTrue(titles.contains("初回案内を開く…"))
         XCTAssertTrue(titles.contains("終了"))
         XCTAssertFalse(titles.contains("入力監視が未許可です"))
 

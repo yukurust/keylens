@@ -303,7 +303,7 @@ public final class StatusMenuBuilder: NSObject {
         }
         menu.addItem(submenuItem("状態と診断", submenu: diagnosticsMenu))
 
-        menu.addItem(actionItem("権限と入力監視について…") { [weak self] in
+        menu.addItem(actionItem(model.isPermissionGranted ? "初回案内を開く…" : "権限と入力監視について…") { [weak self] in
             guard let self else { return }
             PermissionGuideWindowController.shared.show(model: self.model)
         })
