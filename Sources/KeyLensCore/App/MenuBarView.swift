@@ -12,11 +12,13 @@ public struct MenuBarView: View {
     public var body: some View {
         if !model.isPermissionGranted {
             Text("入力監視が未許可です")
-            Button("許可をリクエスト") {
-                model.requestInputMonitoringPermission()
+            if model.inputMonitoringStatus == .unknown {
+                Button("許可をリクエスト") {
+                    PermissionGuideWindowController.shared.show(model: model, action: .primary)
+                }
             }
             Button("システム設定を開く（入力監視）") {
-                SystemSettingsLauncher.openInputMonitoringSettings()
+                PermissionGuideWindowController.shared.show(model: model, action: .settings)
             }
             Button("権限の案内を表示…") {
                 PermissionGuideWindowController.shared.show(model: model)

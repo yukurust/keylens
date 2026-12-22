@@ -266,9 +266,10 @@ final class BrandingRenderTests: XCTestCase {
 
         let (deniedDefaults, deniedSuite) = makeIsolatedDefaults("screenshots-denied")
         defer { deniedDefaults.removePersistentDomain(forName: deniedSuite) }
+        let guidePermission = StaticInputMonitoringPermission(status: .denied)
         let deniedModel = AppModel(
             defaults: deniedDefaults,
-            permission: StaticInputMonitoringPermission(status: .denied),
+            permission: guidePermission,
             keyboardMonitor: NoopKeyboardMonitor(),
             rawHIDTransport: MockRawHIDTransport(),
             fadeScheduler: ManualFadeScheduler(),
@@ -287,6 +288,12 @@ final class BrandingRenderTests: XCTestCase {
             to: output.appendingPathComponent("permission-guide-dark.png")
         )
 
+        guidePermission.status = .unknown
+        deniedModel.refreshPermissions()
+        try writePNG(
+            render(PermissionGuideView(model: deniedModel, onClose: {}), size: PermissionGuideView.size, appearance: .aqua),
+            to: output.appendingPathComponent("permission-first-light.png")
+        )
         try writePNG(
             render(PermissionGuideView(model: model, onClose: {}), size: PermissionGuideView.size, appearance: .darkAqua),
             to: output.appendingPathComponent("permission-ready-dark.png")
@@ -448,6 +455,7 @@ final class BrandingRenderTests: XCTestCase {
         let diagnostics = try XCTUnwrap(
             JSONSerialization.jsonObject(with: diagnosticsData) as? [String: Any]
         )
+        XCTAssertEqual(diagnostics["overlayShown"] as? Bool, true)
         XCTAssertEqual(diagnostics["hasStatusItem"] as? Bool, true)
         XCTAssertEqual(diagnostics["isVisible"] as? Bool, true)
         XCTAssertEqual(diagnostics["hasButton"] as? Bool, true)

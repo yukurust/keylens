@@ -2,10 +2,10 @@ import AppKit
 import SwiftUI
 
 enum GuideAction: Hashable {
-    case primary, refresh, request, close
+    case primary, refresh, alternative, close
 
     static func actions(granted: Bool) -> [Self] {
-        granted ? [.primary, .refresh, .close] : [.primary, .refresh, .request, .close]
+        granted ? [.primary, .refresh, .close] : [.primary, .refresh, .alternative, .close]
     }
 
     static func next(after current: Self?, backwards: Bool, granted: Bool) -> Self {
@@ -29,25 +29,36 @@ final class GuideControls: ObservableObject {
         self.onClose = onClose
     }
 
+    var openSettings: @MainActor () -> Bool = SystemSettingsLauncher.openInputMonitoringSettings
+    var revealApp: () -> Void = {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    }
+
+    func showSettings() {
+        feedback = openSettings() ? "" : "システム設定 → プライバシーとセキュリティ → 入力監視を開いてください。"
+    }
+
     func perform(_ action: GuideAction) {
         switch action {
         case .close: onClose()
         case .primary:
-            if model.isPermissionGranted {
-                onClose()
-            } else if !SystemSettingsLauncher.openInputMonitoringSettings() {
-                feedback = "システム設定の「プライバシーとセキュリティ」を開いてください。"
+            switch model.inputMonitoringStatus {
+            case .granted: onClose()
+            case .unknown:
+                model.requestInputMonitoringPermission()
+                if model.inputMonitoringStatus == .unknown {
+                    feedback = "確認画面が出ない場合は、下の「システム設定を開く」を押してください。"
+                }
+            case .denied: showSettings()
             }
         case .refresh:
-            if model.isPermissionGranted {
-                model.restartInputMonitoring()
-                feedback = "入力監視を再開始しました。"
-            } else {
-                model.checkGuidePermission()
-                feedback = model.isPermissionGranted ? "" : "許可を確認できません。オンにした場合は KeyLens を再起動してください。"
-            }
-        case .request:
-            model.requestInputMonitoringPermission()
+            model.restartInputMonitoring()
+            feedback = model.isPermissionGranted
+                ? "入力監視を再開始しました。Shift キーで確認してください。"
+                : "オンでも未許可なら、一覧から削除し、このアプリを追加して開き直してください。"
+        case .alternative:
+            if model.inputMonitoringStatus == .unknown { showSettings() }
+            else { revealApp() }
         }
     }
 
@@ -72,6 +83,7 @@ public struct PermissionGuideView: View {
     static let size = CGSize(width: 500, height: 510)
     @ObservedObject private var model: AppModel
     @ObservedObject private var controls: GuideControls
+    private var unknown: Bool { model.inputMonitoringStatus == .unknown }
     private var ready: Bool { model.isPermissionGranted }
 
     public init(model: AppModel, onClose: @escaping () -> Void) {
@@ -91,15 +103,15 @@ public struct PermissionGuideView: View {
                 keycap(ready ? "✓" : "↵", angle: 14)
             }
             .accessibilityHidden(true)
-            Text(ready ? "準備完了！" : "KeyLens へようこそ")
+            Text(ready ? (model.hasReceivedKeyboardInput ? "入力を確認しました" : "入力監視は許可済みです") : "KeyLens へようこそ")
                 .font(.system(size: 26, weight: .bold, design: .rounded))
                 .padding(.top, 10)
-            Text(ready ? "いつものキーボードで、キーを押してみましょう。" : "押したキーが、画面上のキーボードで光ります。")
+            Text(ready ? "Shift キーを押して、画面のキーボードが光るか確認してください。" : "押したキーが、画面上のキーボードで光ります。")
                 .font(.system(size: 14)).foregroundStyle(.secondary).padding(.top, 6)
             permissionCard.padding(.vertical, 20)
             Button { controls.perform(.primary) } label: {
                 HStack {
-                    Text(ready ? "KeyLens を使い始める" : "システム設定を開く")
+                    Text(ready ? "KeyLens を使い始める" : unknown ? "入力監視の許可を求める" : "システム設定を開く")
                     Image(systemName: ready ? "arrow.right" : "arrow.up.right")
                 }
                 .font(.system(size: 14, weight: .semibold))
@@ -113,8 +125,8 @@ public struct PermissionGuideView: View {
                 Button(ready ? "入力監視を再開始" : "許可を再確認") { controls.perform(.refresh) }
                 .overlay(ring(.refresh))
                 if !ready {
-                    Button("許可をリクエスト") { controls.perform(.request) }
-                        .overlay(ring(.request))
+                    Button(unknown ? "システム設定を開く" : "このアプリを Finder で表示") { controls.perform(.alternative) }
+                        .overlay(ring(.alternative))
                 }
             }
             .font(.system(size: 13, weight: .medium)).padding(.top, 14)
@@ -144,7 +156,7 @@ public struct PermissionGuideView: View {
                 .gesture(WindowDragGesture())
         }
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .onChange(of: ready) {
+        .onChange(of: model.inputMonitoringStatus) {
             controls.feedback = ""
             if controls.focus != nil { controls.focus = .primary }
         }
@@ -171,10 +183,10 @@ public struct PermissionGuideView: View {
                 Text("反応しない場合は、入力監視を再開始するか、KeyLens を再起動してください。")
             } else {
                 Text("他のアプリで押したキーも表示するために必要です。")
-                Label("「入力監視」で KeyLens をオンにします。", systemImage: "1.circle.fill")
-                Label("この画面に戻ると、許可を自動で確認します。", systemImage: "2.circle")
+                Label(unknown ? "下のボタンで許可を求め、システム設定を開きます。" : "システム設定の「入力監視」で KeyLens をオンにします。", systemImage: "1.circle.fill")
+                Label("再起動を求められたら、KeyLens を開き直します。", systemImage: "2.circle")
             }
-            Text(controls.feedback.isEmpty ? (ready ? "設定はメニューバーの KeyLens から変更できます。" : "一覧にない場合は「＋」で KeyLens を追加してください。") : controls.feedback)
+            Text(controls.feedback.isEmpty ? (ready ? "設定はメニューバーの KeyLens から変更できます。" : "一覧にない場合は「＋」で起動中の KeyLens.app を追加してください。") : controls.feedback)
                 .font(.system(size: 11)).foregroundStyle(.secondary)
         }
         .font(.system(size: 13))
@@ -195,7 +207,7 @@ public struct PermissionGuideView: View {
 }
 
 final class PermissionPanel: NSPanel {
-    private var controls: GuideControls?
+    fileprivate var controls: GuideControls?
 
     static func make(controls: GuideControls) -> PermissionPanel {
         let panel = PermissionPanel(contentRect: NSRect(origin: .zero, size: PermissionGuideView.size),
@@ -257,7 +269,13 @@ public final class PermissionGuideWindowController: NSWindowController {
     private init() { super.init(window: nil) }
     public required init?(coder: NSCoder) { nil }
 
+    enum LaunchAction { case primary, settings }
+
     public func show(model: AppModel) {
+        show(model: model, action: nil)
+    }
+
+    func show(model: AppModel, action: LaunchAction?) {
         model.checkGuidePermission()
         if window == nil {
             let controls = GuideControls(model: model) { [weak self] in self?.close() }
@@ -267,6 +285,12 @@ public final class PermissionGuideWindowController: NSWindowController {
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        guard let controls = (window as? PermissionPanel)?.controls else { return }
+        switch action {
+        case .settings: controls.showSettings()
+        case .primary: if model.inputMonitoringStatus == .unknown { controls.perform(.primary) }
+        case nil: break
+        }
     }
 
     public override func close() {

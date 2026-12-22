@@ -27,6 +27,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         enforceAccessoryActivationPolicy()
         let model = AppEnvironment.model
         model.start()
+        // Accessory apps may never become active when the user leaves Settings.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(settingsDidDeactivate(_:)),
+            name: NSWorkspace.didDeactivateApplicationNotification, object: nil
+        )
 
         let controller = PanelController(model: model, positionStore: model.positionStore)
         panelController = controller
@@ -69,13 +74,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func settingsDidDeactivate(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleIdentifier == "com.apple.systempreferences" else { return }
+        AppEnvironment.model.refreshPermissions()
+    }
+
     public func applicationDidBecomeActive(_ notification: Notification) {
         // Guard against any launch path or framework re-promoting the
         // accessory process back to a regular (Dock-visible) app.
         enforceAccessoryActivationPolicy()
+        AppEnvironment.model.refreshPermissions()
+    }
+
+    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        let model = AppEnvironment.model
+        if !model.refreshPermissions().isGranted && !model.isPreviewMode {
+            PermissionGuideWindowController.shared.show(model: model)
+            return false
+        }
+        return true
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         AppEnvironment.model.stop()
         hotKeyManager?.stop()
         statusBarController?.invalidate()

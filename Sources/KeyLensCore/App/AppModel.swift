@@ -132,6 +132,7 @@ public final class AppModel: ObservableObject {
     private var karabinerResolver = KarabinerResolver(config: .empty)
     private var karabinerState = KarabinerState()
     private var cornixLayerState: CornixLayerState
+    @Published private(set) var hasReceivedKeyboardInput = false
     private var hasStarted = false
     private var karabinerWatcher: KarabinerConfigWatcher?
     private var heldStandardUsages: Set<UInt32> = []
@@ -365,7 +366,7 @@ public final class AppModel: ObservableObject {
             } else if !karabinerIntegrationEnabled {
                 karabinerStatusText = "Karabiner: 連携OFF"
             }
-            if !isPreviewMode {
+            if !isPreviewMode && isPermissionGranted {
                 keyboardMonitor.start()
                 if vialRawHIDEnabled {
                     cornixLayerState.setMonitoringEnabled(true)
@@ -381,6 +382,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func stop() {
+        hasStarted = false
         cancelSourceProbe()
         karabinerWatcher?.stop()
         karabinerWatcher = nil
@@ -513,47 +515,44 @@ public final class AppModel: ObservableObject {
 
     @discardableResult
     public func refreshPermissions() -> InputMonitoringAuthorization {
-        let status = permission.currentStatus()
-        if inputMonitoringStatus != status { inputMonitoringStatus = status }
-        return status
+        updateMonitoring(forceRestart: false)
+        return inputMonitoringStatus
     }
 
     func checkGuidePermission() {
-        let wasGranted = isPermissionGranted
-        if refreshPermissions().isGranted && !wasGranted {
-            restartInputMonitoring()
-        }
+        refreshPermissions()
     }
 
     public func requestInputMonitoringPermission() {
-        let granted = permission.requestAccess()
+        guard refreshPermissions() == .unknown else { return }
+        // The prompt can return before the user makes a decision.
+        permission.requestAccess()
         refreshPermissions()
-        if granted && !isPreviewMode {
-            // Reopen IOHIDManagers so they pick up the newly granted access.
-            restartInputMonitoring()
-        } else {
-            refreshPresentation()
-        }
     }
 
-    /// Re-checks Input Monitoring and restarts both dedicated IOHIDManagers.
-    /// Useful after granting permission, after a seized keyboard is released,
-    /// or when diagnosing why no HID events arrive.
     public func restartInputMonitoring() {
-        refreshPermissions()
-        guard !isPreviewMode else {
-            refreshPresentation()
-            return
-        }
-        keyboardMonitor.stop()
-        keyboardMonitor.start()
-        if vialRawHIDEnabled {
+        updateMonitoring(forceRestart: true)
+    }
+
+    private func updateMonitoring(forceRestart: Bool) {
+        let status = permission.currentStatus()
+        let wasGranted = isPermissionGranted
+        if inputMonitoringStatus != status { inputMonitoringStatus = status }
+        guard hasStarted, !isPreviewMode,
+              wasGranted != status.isGranted || (forceRestart && status.isGranted) else { return }
+
+        hasReceivedKeyboardInput = false
+        if wasGranted {
+            keyboardMonitor.stop()
             rawHIDService.setMonitoringEnabled(false)
-            rawHIDService.setMonitoringEnabled(true)
-        } else {
-            rawHIDStatusText = "Vial Raw HID 連携 OFF（標準キーボード表示）"
-            updateRawHIDPolling()
+            clearHeldInputStateForLayoutSwitch()
+            fadeController.reset()
         }
+        if status.isGranted {
+            keyboardMonitor.start()
+            if vialRawHIDEnabled { rawHIDService.setMonitoringEnabled(true) }
+        }
+        updateRawHIDPolling()
         refreshPresentation()
     }
 
@@ -578,7 +577,7 @@ public final class AppModel: ObservableObject {
     }
 
     internal func handleKeyboardEvent(_ event: KeyboardHIDEvent) {
-        guard event.usagePage == 0x07 else { return }
+        guard isPermissionGranted, event.usagePage == 0x07 else { return }
         let keyCode = JISKeyTable.keyCode(forHIDUsage: event.usage)
         let fadeToken = "hid-\(event.usage)"
         let sourceResolution = resolvePhysicalSource(for: event)
@@ -613,9 +612,7 @@ public final class AppModel: ObservableObject {
         }
 
         if event.isDown {
-            if inputMonitoringStatus != .granted {
-                inputMonitoringStatus = .granted
-            }
+            if !hasReceivedKeyboardInput { hasReceivedKeyboardInput = true }
 
             let usage = event.usage
             let wasGloballyHeld = heldStandardUsages.contains(usage)
@@ -1022,7 +1019,7 @@ public final class AppModel: ObservableObject {
         if vialRawHIDEnabled {
             refreshCornixSourceBaseline()
             rawHIDStatusText = "Raw HID 待機中"
-            if hasStarted && !isPreviewMode {
+            if hasStarted && !isPreviewMode && isPermissionGranted {
                 rawHIDService.setMonitoringEnabled(true)
             }
             rawHIDDiagnosticsText = rawHIDService.diagnosticsText
@@ -1065,6 +1062,7 @@ public final class AppModel: ObservableObject {
     /// re-check Vial lock/refetch the keymap when already connected.
     public func retryRawHIDConnection() {
         refreshPermissions()
+        guard isPermissionGranted else { return }
         guard !isPreviewMode, vialRawHIDEnabled else {
             rawHIDStatusText = vialRawHIDEnabled
                 ? rawHIDStatusText

@@ -43,6 +43,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
+        model.refreshPermissions()
         menuBuilder?.rebuild(menu)
     }
 
@@ -52,6 +53,8 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         let image = button?.image
         let frame = button?.window?.frame ?? .zero
         return [
+            "overlayShown": model.isOverlayShown,
+            "inputMonitoring": model.inputMonitoringStatus.rawValue,
             "hasStatusItem": true,
             "isVisible": statusItem.isVisible,
             "hasButton": button != nil,
@@ -98,11 +101,15 @@ public final class StatusMenuBuilder: NSObject {
 
         if !model.isPermissionGranted {
             menu.addItem(infoItem("入力監視が未許可です"))
-            menu.addItem(actionItem("許可をリクエスト") { [weak self] in
-                self?.model.requestInputMonitoringPermission()
-            })
-            menu.addItem(actionItem("システム設定を開く（入力監視）") {
-                _ = SystemSettingsLauncher.openInputMonitoringSettings()
+            if model.inputMonitoringStatus == .unknown {
+                menu.addItem(actionItem("許可をリクエスト") { [weak self] in
+                    guard let self else { return }
+                    PermissionGuideWindowController.shared.show(model: self.model, action: .primary)
+                })
+            }
+            menu.addItem(actionItem("システム設定を開く（入力監視）") { [weak self] in
+                guard let self else { return }
+                PermissionGuideWindowController.shared.show(model: self.model, action: .settings)
             })
             menu.addItem(actionItem("権限の案内を表示…") { [weak self] in
                 guard let self else { return }

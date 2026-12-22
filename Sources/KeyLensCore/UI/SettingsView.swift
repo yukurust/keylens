@@ -263,17 +263,17 @@ public struct SettingsView: View {
                         PermissionGuideWindowController.shared.show(model: model)
                     }
                     .buttonStyle(.brandSecondary)
-                    if !model.isPermissionGranted {
+                    if model.inputMonitoringStatus == .unknown {
                         Button("許可をリクエスト") {
-                            model.requestInputMonitoringPermission()
+                            PermissionGuideWindowController.shared.show(model: model, action: .primary)
                         }
                         .buttonStyle(.brandPrimary)
                     }
                     Button("システム設定を開く") {
-                        SystemSettingsLauncher.openInputMonitoringSettings()
+                        PermissionGuideWindowController.shared.show(model: model, action: .settings)
                     }
                     .buttonStyle(.brandSecondary)
-                    Button("入力監視を再開始") {
+                    Button(model.isPermissionGranted ? "入力監視を再開始" : "許可を再確認") {
                         model.restartInputMonitoring()
                     }
                     .buttonStyle(.brandSecondary)
