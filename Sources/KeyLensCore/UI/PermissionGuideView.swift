@@ -120,7 +120,7 @@ public struct PermissionGuideView: View {
             Text("入力監視 · " + (unknown ? "未確認" : "未許可")).font(.headline)
             Text("他のアプリで押したキーを表示するには、入力監視の許可が必要です。")
             Text(unknown ? "許可を求める画面でシステム設定を開き、KeyLens をオンにします。" :
-                    "一覧に KeyLens があればオンにします。なければ小窓のアイコンを一覧にドラッグするか、「＋」から追加してください。")
+                    "一覧に KeyLens があればオンにします。なければKeyLens カードを一覧にドラッグするか、「＋」から追加してください。")
             Text(controls.feedback.isEmpty ? "再起動を求められたら、KeyLens を開き直してください。" : controls.feedback)
                 .font(.caption).foregroundStyle(.secondary)
         }

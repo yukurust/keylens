@@ -15,8 +15,9 @@ final class InputMonitoringHelperTests: XCTestCase {
             XCTAssertFalse(panel.canBecomeMain)
             XCTAssertFalse(panel.canBecomeKey)
             XCTAssertTrue(panel.isMovableByWindowBackground)
-            let icon = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? ApplicationDragIcon }.first)
-            let writer = try XCTUnwrap(icon.draggingItem().item as? NSPasteboardWriting)
+            let card = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? ApplicationDragCard }.first)
+            XCTAssertEqual(card.draggingItem().draggingFrame, card.bounds)
+            let writer = try XCTUnwrap(card.draggingItem().item as? NSPasteboardWriting)
             let board = NSPasteboard.withUniqueName()
             defer { board.releaseGlobally() }
             XCTAssertTrue(board.writeObjects([writer]))
@@ -24,8 +25,8 @@ final class InputMonitoringHelperTests: XCTestCase {
             XCTAssertEqual(files?.map(\.path), [url.path])
             XCTAssertTrue(board.types?.contains(.fileURL) == true)
         }
-        XCTAssertTrue(ApplicationDragIcon.operations.contains(.copy))
-        XCTAssertTrue(ApplicationDragIcon.operations.intersection([.move, .delete]).isEmpty)
+        XCTAssertTrue(ApplicationDragCard.operations.contains(.copy))
+        XCTAssertTrue(ApplicationDragCard.operations.intersection([.move, .delete]).isEmpty)
     }
 
     func testHelperDismissalAndGrantNeverRequestPermission() throws {
@@ -54,6 +55,39 @@ final class InputMonitoringHelperTests: XCTestCase {
         XCTAssertEqual(permission.requestCount, 0)
     }
 
+    func testDragHintTracksListAndResetsOnCancellation() throws {
+        let panel = InputMonitoringPanel(appURL: URL(fileURLWithPath: "/Applications/KeyLens.app"))
+        defer { panel.updateDrag(nil); panel.close() }
+        let screen = CGRect(x: -1440, y: 0, width: 1440, height: 1000)
+        let settings = CGRect(x: -1220, y: 60, width: 740, height: 810)
+        let list = CGRect(x: -970, y: 600, width: 470, height: 128)
+        let frame = try XCTUnwrap(InputMonitoringPanel.placement(settings: settings, screens: [screen], list: list))
+        XCTAssertEqual(frame.midX, list.midX)
+        XCTAssertEqual(list.minY - frame.maxY, 36)
+        panel.setFrame(frame, display: false)
+        panel.follow(list)
+        XCTAssertEqual(panel.instruction.stringValue, "上の一覧にドラッグ")
+        XCTAssertNil(panel.highlight)
+        panel.card.onDrag?(frame.origin)
+        XCTAssertEqual(panel.instruction.stringValue, "一覧の中でドロップ")
+        XCTAssertTrue(panel.card.ghost)
+        let hint = try XCTUnwrap(panel.highlight)
+        XCTAssertTrue(hint.ignoresMouseEvents)
+        let moved = list.offsetBy(dx: 24, dy: -10)
+        panel.follow(moved)
+        XCTAssertEqual(hint.frame, moved)
+        panel.card.onDrag?(CGPoint(x: moved.midX, y: moved.midY))
+        XCTAssertTrue(try XCTUnwrap(hint.contentView as? DropHintView).inside)
+        panel.card.onDrag?(nil)
+        XCTAssertFalse(panel.card.ghost)
+        XCTAssertFalse(hint.isVisible)
+        XCTAssertNil(panel.highlight)
+        panel.follow(nil)
+        XCTAssertEqual(panel.instruction.stringValue, "入力監視の一覧にドラッグ")
+        panel.card.onDrag?(frame.origin)
+        XCTAssertNil(panel.highlight)
+    }
+
     func testPlacementUsesSettingsDisplayAndKeepsListClear() throws {
         let main = CGRect(x: 0, y: 40, width: 1280, height: 760)
         let left = CGRect(x: -1440, y: -80, width: 1440, height: 900)
@@ -61,12 +95,12 @@ final class InputMonitoringHelperTests: XCTestCase {
             let settings = CGRect(x: x, y: 40, width: 700, height: 740)
             let placement = try XCTUnwrap(InputMonitoringPanel.placement(settings: settings, screens: [main, left]))
             XCTAssertTrue((x < 0 ? left : main).contains(placement))
-            XCTAssertFalse(placement.intersects(settings))
+            XCTAssertEqual(placement.midX, settings.midX + 116)
         }
         let compact = CGRect(x: 0, y: 0, width: 760, height: 600)
-        let sidebar = try XCTUnwrap(InputMonitoringPanel.placement(settings: compact, screens: [compact]))
-        XCTAssertLessThanOrEqual(sidebar.maxX, 230)
-        XCTAssertTrue(compact.contains(sidebar))
+        let fallback = try XCTUnwrap(InputMonitoringPanel.placement(settings: compact, screens: [compact]))
+        XCTAssertEqual(fallback.midX, compact.midX + 116)
+        XCTAssertTrue(compact.contains(fallback))
         XCTAssertNil(InputMonitoringPanel.placement(settings: compact, screens: []))
     }
 }

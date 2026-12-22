@@ -1,17 +1,22 @@
 import AppKit
+import ApplicationServices
 
-/// The drag advertises a file URL, never the icon bitmap or a movable file.
-@MainActor
-final class ApplicationDragIcon: NSImageView, NSDraggingSource {
+/// Only the file URL leaves the application. The drag image is a snapshot
+/// of the entire card, independent of the placeholder left in the panel.
+final class ApplicationDragCard: NSView, NSDraggingSource {
     let url: URL
     static let operations: NSDragOperation = [.copy, .link]
+    private let icon: NSImage
+    var ghost = false { didSet { if oldValue != ghost { needsDisplay = true } } }
+    var onDrag: ((CGPoint?) -> Void)?
 
     init(url: URL, frame: CGRect) {
         self.url = url
+        icon = NSWorkspace.shared.icon(forFile: url.path)
         super.init(frame: frame)
-        image = NSWorkspace.shared.icon(forFile: url.path)
-        imageScaling = .scaleProportionallyUpOrDown
         toolTip = "KeyLens.app を入力監視の一覧にドラッグ"
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
         setAccessibilityLabel(toolTip)
     }
 
@@ -20,32 +25,100 @@ final class ApplicationDragIcon: NSImageView, NSDraggingSource {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
 
+    override func draw(_ dirtyRect: NSRect) {
+        let capsule = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 15, yRadius: 15)
+        NSColor.controlBackgroundColor.withAlphaComponent(ghost ? 0.25 : 0.98).setFill()
+        capsule.fill()
+        if ghost { capsule.setLineDash([4, 3], count: 2, phase: 0) }
+        NSColor.labelColor.withAlphaComponent(ghost ? 0.35 : 0.22).setStroke()
+        capsule.stroke()
+        icon.draw(in: CGRect(x: 9, y: 7, width: 36, height: 36), from: .zero, operation: .sourceOver, fraction: ghost ? 0.24 : 1)
+        let ink = NSColor.labelColor.withAlphaComponent(ghost ? 0.3 : 1)
+        ("KeyLens" as NSString).draw(at: CGPoint(x: 51, y: 16), withAttributes: [
+            .font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: ink
+        ])
+        NSColor.labelColor.withAlphaComponent(ghost ? 0.15 : 0.4).setFill()
+        for x in [126, 132] {
+            for y in [18, 24, 30] {
+                NSBezierPath(ovalIn: CGRect(x: CGFloat(x), y: CGFloat(y), width: 2.5, height: 2.5)).fill()
+            }
+        }
+    }
+
     func draggingItem() -> NSDraggingItem {
         let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+        let image = NSImage(size: bounds.size)
+        if let pixels = bitmapImageRepForCachingDisplay(in: bounds) {
+            cacheDisplay(in: bounds, to: pixels)
+            image.addRepresentation(pixels)
+        }
         item.setDraggingFrame(bounds, contents: image)
         return item
     }
 
     override func mouseDown(with event: NSEvent) {
-        beginDraggingSession(with: [draggingItem()], event: event, source: self)
+        let session = beginDraggingSession(with: [draggingItem()], event: event, source: self)
+        session.animatesToStartingPositionsOnCancelOrFail = true
     }
 
+    func draggingSession(_ session: NSDraggingSession, willBeginAt point: NSPoint) {
+        onDrag?(NSEvent.mouseLocation)
+    }
+    func draggingSession(_ session: NSDraggingSession, movedTo point: NSPoint) {
+        onDrag?(NSEvent.mouseLocation)
+    }
+    func draggingSession(_ session: NSDraggingSession, endedAt point: NSPoint, operation: NSDragOperation) {
+        onDrag?(nil)
+    }
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         Self.operations
     }
-
     func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
 }
 
+final class DropHintView: NSView {
+    var inside = false { didSet { if oldValue != inside { needsDisplay = true } } }
+    override func draw(_ dirtyRect: NSRect) {
+        let color = NSColor.controlAccentColor
+        let frame = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
+        // Once inside the target, leave its outline to System Settings.
+        color.withAlphaComponent(inside ? 0.045 : 0.11).setFill()
+        frame.fill()
+        if !inside {
+            color.setStroke()
+            frame.lineWidth = 2
+            frame.stroke()
+        }
+        let badge = CGRect(x: bounds.midX - 55, y: bounds.midY - 13, width: 110, height: 26)
+        color.setFill()
+        NSBezierPath(roundedRect: badge, xRadius: 13, yRadius: 13).fill()
+        let text = "ここにドロップ" as NSString
+        let rgb = color.usingColorSpace(.sRGB) ?? .systemBlue
+        let luminance = 0.213 * rgb.redComponent + 0.715 * rgb.greenComponent + 0.072 * rgb.blueComponent
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: luminance > 0.56 ? NSColor.black : NSColor.white
+        ]
+        let size = text.size(withAttributes: attributes)
+        text.draw(at: CGPoint(x: badge.midX - size.width / 2, y: badge.midY - size.height / 2), withAttributes: attributes)
+    }
+}
+
 final class InputMonitoringPanel: NSPanel {
-    static let size = CGSize(width: 216, height: 168)
+    static let size = CGSize(width: 250, height: 132)
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     var dismiss: (() -> Void)?
-    let appURL: URL
+    var didEndDrag: (() -> Void)?
+    let card: ApplicationDragCard
+    let instruction = NSTextField(labelWithString: "")
+    private(set) var target: CGRect?
+    private let hint = DropHintView()
+    private(set) var highlight: NSPanel?
+    private var dragPoint: CGPoint?
 
     init(appURL: URL) {
-        self.appURL = appURL
+        card = ApplicationDragCard(url: appURL, frame: CGRect(x: 51, y: 82, width: 148, height: 50))
         super.init(contentRect: CGRect(origin: .zero, size: Self.size),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         title = "KeyLens を入力監視に追加"
@@ -57,82 +130,121 @@ final class InputMonitoringPanel: NSPanel {
         isMovableByWindowBackground = true
         isReleasedWhenClosed = false
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
-        let glass = NSVisualEffectView(frame: contentLayoutRect)
+        let root = NSView(frame: contentLayoutRect)
+        contentView = root
+        let glass = NSVisualEffectView(frame: CGRect(x: 0, y: 0, width: Self.size.width, height: 106))
         glass.material = .hudWindow
         glass.state = .active
         glass.blendingMode = .behindWindow
         glass.wantsLayer = true
-        glass.layer?.cornerRadius = 22
+        glass.layer?.cornerRadius = 21
         glass.layer?.cornerCurve = .continuous
         glass.layer?.masksToBounds = true
+        glass.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.16).cgColor
         glass.layer?.borderWidth = 1
-        glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
-        contentView = glass
+        glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.19).cgColor
+        root.addSubview(glass)
+        root.addSubview(card)
+        card.onDrag = { [weak self] in self?.updateDrag($0) }
 
-        let grip = CALayer()
-        grip.frame = CGRect(x: 91, y: 159, width: 34, height: 4)
-        grip.backgroundColor = NSColor.white.withAlphaComponent(0.35).cgColor
-        grip.cornerRadius = 2
-        glass.layer?.addSublayer(grip)
-        glass.addSubview(ApplicationDragIcon(url: appURL, frame: CGRect(x: 10, y: 96, width: 64, height: 64)))
-        func label(_ text: String, _ frame: CGRect, _ font: NSFont, secondary: Bool = false) {
-            let field = NSTextField(labelWithString: text)
-            field.frame = frame
-            field.font = font
-            field.textColor = secondary ? .secondaryLabelColor : .labelColor
-            glass.addSubview(field)
-        }
-        label("KeyLens", CGRect(x: 80, y: 128, width: 100, height: 23), .systemFont(ofSize: 18, weight: .semibold))
-        label("入力監視", CGRect(x: 80, y: 108, width: 100, height: 18), .systemFont(ofSize: 12), secondary: true)
-        label("アイコンを一覧にドラッグ", CGRect(x: 14, y: 74, width: 190, height: 20), .systemFont(ofSize: 14, weight: .semibold))
-        label("登録済みならスイッチをオンに", CGRect(x: 14, y: 53, width: 190, height: 18), .systemFont(ofSize: 12))
-        label("追加できない場合は「＋」を使用", CGRect(x: 14, y: 34, width: 190, height: 18), .systemFont(ofSize: 12))
+        instruction.frame = CGRect(x: 6, y: 54, width: 238, height: 21)
+        instruction.font = .systemFont(ofSize: 15, weight: .semibold)
+        instruction.alignment = .center
+        glass.addSubview(instruction)
+        let alternative = NSTextField(labelWithString: "登録済みならオンに。追加できなければ「＋」")
+        alternative.frame = CGRect(x: 4, y: 34, width: 242, height: 17)
+        alternative.font = .systemFont(ofSize: 11)
+        alternative.alignment = .center
+        alternative.textColor = .secondaryLabelColor
+        glass.addSubview(alternative)
         let finder = NSButton(title: "Finder で表示", target: self, action: #selector(reveal))
-        finder.bezelStyle = .rounded
-        finder.controlSize = .small
-        finder.frame = CGRect(x: 12, y: 8, width: 106, height: 23)
+        finder.bezelStyle = .inline
+        finder.frame = CGRect(x: 67, y: 7, width: 116, height: 23)
         glass.addSubview(finder)
         let close = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "閉じる")!,
                              target: self, action: #selector(hideHelper))
         close.isBordered = false
         close.contentTintColor = .secondaryLabelColor
-        close.frame = CGRect(x: 182, y: 136, width: 26, height: 26)
+        close.frame = CGRect(x: 216, y: 73, width: 26, height: 26)
         glass.addSubview(close)
+        updateDrag(nil)
     }
 
     @objc private func hideHelper() { dismiss?() }
     @objc private func reveal() {
         dismiss?()
-        NSWorkspace.shared.activateFileViewerSelecting([appURL])
+        NSWorkspace.shared.activateFileViewerSelecting([card.url])
     }
 
-    static func placement(settings: CGRect, screens: [CGRect]) -> CGRect? {
+    func follow(_ rect: CGRect?) {
+        target = rect
+        updateDrag(dragPoint)
+    }
+
+    func updateDrag(_ point: CGPoint?) {
+        let ended = dragPoint != nil && point == nil
+        dragPoint = point
+        card.ghost = point != nil
+        let above = target.map { frame.maxY <= $0.minY && frame.midX >= $0.minX && frame.midX <= $0.maxX } ?? false
+        let text = point != nil ? "一覧の中でドロップ" : (above ? "上の一覧にドラッグ" : "入力監視の一覧にドラッグ")
+        if instruction.stringValue != text { instruction.stringValue = text }
+        defer { if ended { didEndDrag?() } }
+        guard let target, let point else {
+            highlight?.orderOut(nil)
+            highlight = nil
+            return
+        }
+        hint.inside = target.contains(point)
+        if highlight == nil {
+            let window = NSPanel(contentRect: target, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.hasShadow = false
+            window.ignoresMouseEvents = true
+            window.level = .floating
+            window.hidesOnDeactivate = false
+            window.collectionBehavior = collectionBehavior
+            hint.frame = CGRect(origin: .zero, size: target.size)
+            window.contentView = hint
+            window.orderFrontRegardless()
+            highlight = window
+        }
+        if highlight?.frame != target { highlight?.setFrame(target, display: true) }
+    }
+
+    static func placement(settings: CGRect, screens: [CGRect], list: CGRect? = nil) -> CGRect? {
         func area(_ rect: CGRect) -> CGFloat { rect.isNull ? 0 : rect.width * rect.height }
         guard let screen = screens.max(by: { area($0.intersection(settings)) < area($1.intersection(settings)) }),
               screen.intersects(settings) else { return nil }
         let bounds = screen.insetBy(dx: 8, dy: 8)
         let w = size.width, h = size.height
         guard bounds.width >= w, bounds.height >= h else { return nil }
-        let y = min(max(settings.maxY - h - 90, bounds.minY), bounds.maxY - h)
-        let x = min(max(settings.minX + 8, bounds.minX), bounds.maxX - w)
-        let candidates = [
-            CGPoint(x: settings.minX - w - 12, y: y),
-            CGPoint(x: settings.maxX + 12, y: y),
-            CGPoint(x: x, y: settings.maxY + 12),
-            CGPoint(x: x, y: settings.minY - h - 12),
-            CGPoint(x: x, y: y) // No exterior space: stay over the sidebar.
-        ]
-        return candidates.map { CGRect(origin: $0, size: size) }.first(where: bounds.contains)
+        let x = min(max((list?.midX ?? settings.midX + 116) - w / 2, bounds.minX), bounds.maxX - w)
+        // Reserve the native add/remove strip. Never cover an identified list.
+        let y = list.map { $0.minY - 36 - h } ?? settings.minY + 20
+        let desired = CGRect(x: x, y: y, width: w, height: h)
+        if bounds.contains(desired) { return desired }
+        // Never position a detached card on a neighbouring display.
+        if let list, !bounds.intersects(list) { return nil }
+        let above = CGRect(x: x, y: settings.maxY + 8, width: w, height: h)
+        if bounds.contains(above) { return above }
+        let sideY = min(max(settings.midY - h / 2, bounds.minY), bounds.maxY - h)
+        for sideX in [settings.minX - w - 10, settings.maxX + 10] {
+            let side = CGRect(x: sideX, y: sideY, width: w, height: h)
+            if bounds.contains(side) { return side }
+        }
+        return CGRect(x: bounds.minX, y: bounds.minY, width: w, height: h)
     }
 }
 
-/// Armed only by an explicit onboarding action. No AX access or screen capture.
+/// Armed only by an explicit onboarding action. No permission prompts or screen capture.
 @MainActor
 final class InputMonitoringHelper {
     private(set) var panel: InputMonitoringPanel?
     private var observation: Task<Void, Never>?
     private var deadline = ContinuousClock.now
     private var previousTarget: CGRect?
+    private var previousList: CGRect?
     private var previousScreens: [CGRect] = []
 
     func begin(model: AppModel, url: URL = Bundle.main.bundleURL) {
@@ -140,6 +252,7 @@ final class InputMonitoringHelper {
         guard !model.isPermissionGranted, url.isFileURL, url.pathExtension == "app" else { return }
         let helper = InputMonitoringPanel(appURL: url)
         helper.dismiss = { [weak self] in self?.stop() }
+        helper.didEndDrag = { [weak model] in model?.checkGuidePermission() }
         panel = helper
         deadline = .now + .seconds(90)
         observation = Task { @MainActor [weak self, weak model] in
@@ -154,9 +267,13 @@ final class InputMonitoringHelper {
     func stop() {
         observation?.cancel()
         observation = nil
+        panel?.card.onDrag = nil
+        panel?.didEndDrag = nil
+        panel?.updateDrag(nil)
         panel?.orderOut(nil)
         panel = nil
         previousTarget = nil
+        previousList = nil
     }
 
     private func update(model: AppModel) {
@@ -167,23 +284,64 @@ final class InputMonitoringHelper {
             return
         }
         guard let top = Self.settingsWindow(pid: app.processIdentifier) else {
+            panel.follow(nil)
             panel.orderOut(nil)
             if ContinuousClock.now >= deadline { stop() }
             return
         }
         let screens = NSScreen.screens.map(\.visibleFrame)
-        guard let frame = InputMonitoringPanel.placement(settings: top, screens: screens) else {
+        let list = Self.listFrame(pid: app.processIdentifier, settings: top)
+        guard let frame = InputMonitoringPanel.placement(settings: top, screens: screens, list: list) else {
+            panel.follow(nil)
             panel.orderOut(nil)
             return
         }
         // Preserve manual placement until the target moves or displays change.
         let offscreen = NSEvent.pressedMouseButtons == 0 && !screens.contains { $0.contains(panel.frame) }
-        if previousTarget != top || previousScreens != screens || offscreen {
+        if previousTarget != top || previousList != list || previousScreens != screens || offscreen {
             panel.setFrame(frame, display: false)
+            previousList = list
             previousTarget = top
             previousScreens = screens
         }
         if !panel.isVisible { panel.orderFrontRegardless() }
+        panel.follow(list)
+    }
+
+    // Window bounds alone do not tell us how many apps are in the list.
+    // Use structural metadata only when already available. Never read row
+    // labels or values, request trust, or assume that an arbitrary list is it.
+    private static func listFrame(pid: pid_t, settings: CGRect) -> CGRect? {
+        guard AXIsProcessTrusted(), let height = NSScreen.screens.first?.frame.maxY else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        func attribute(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(node, key as CFString, &value) == .success else { return nil }
+            return value
+        }
+        guard let window = (attribute(app, "AXWindows") as? [AXUIElement])?.first,
+              let title = attribute(window, "AXTitle") as? String,
+              ["Input Monitoring", "入力監視"].contains(title) else { return nil }
+        func find(_ node: AXUIElement, depth: Int) -> CGRect? {
+            guard depth < 12, let role = attribute(node, "AXRole") as? String else { return nil }
+            if role == "AXOutline" {
+                var rect = CGRect.zero
+                guard let raw = attribute(node, "AXFrame"), CFGetTypeID(raw) == AXValueGetTypeID(),
+                      AXValueGetValue(raw as! AXValue, .cgRect, &rect) else { return nil }
+                rect.origin.y = height - rect.maxY
+                guard rect.width >= 300, rect.height >= 26, settings.contains(rect),
+                      rect.minX > settings.minX + 140 else { return nil }
+                return rect
+            }
+            guard ["AXWindow", "AXGroup", "AXSplitGroup", "AXScrollArea"].contains(role),
+                  let children = attribute(node, "AXChildren") as? [AXUIElement] else { return nil }
+            for child in children {
+                if let frame = find(child, depth: depth + 1) { return frame }
+            }
+            return nil
+        }
+        return find(window, depth: 0)
     }
 
     private static func settingsWindow(pid: pid_t) -> CGRect? {
