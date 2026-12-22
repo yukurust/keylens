@@ -5,7 +5,14 @@ enum ReopenDestination {
     case permissionGuide, settings
 
     static func resolve(for model: AppModel) -> Self {
-        model.refreshPermissions().isGranted || model.isPreviewMode ? .settings : .permissionGuide
+        let status = model.refreshPermissions()
+        if model.isPreviewMode { return .settings }
+        // An explicit reopen after granting access should continue the existing guide.
+        if let guide = PermissionGuideWindowController.shared.window as? PermissionPanel,
+           guide.isVisible, guide.controls?.model === model {
+            return .permissionGuide
+        }
+        return status.isGranted ? .settings : .permissionGuide
     }
 
     func show(model: AppModel) {

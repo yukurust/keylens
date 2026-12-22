@@ -98,12 +98,14 @@ final class GuideControls: ObservableObject {
         feedback = ""
     }
 
+    var yieldToSystem: () -> Void = {}
     var openSettings: @MainActor () -> Bool = SystemSettingsLauncher.openInputMonitoringSettings
     var revealApp: () -> Void = {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 
     func showSettings() {
+        yieldToSystem()
         feedback = openSettings() ? "" : "システム設定 → プライバシーとセキュリティ → 入力監視を開いてください。"
     }
 
@@ -138,6 +140,7 @@ final class GuideControls: ObservableObject {
             switch step {
             case .permission:
                 if model.inputMonitoringStatus == .unknown {
+                    yieldToSystem()
                     model.requestInputMonitoringPermission()
                     if model.inputMonitoringStatus == .unknown {
                         feedback = "確認画面が出ない場合は「システム設定を開く」を押してください。"

@@ -5,6 +5,53 @@ import XCTest
 
 @MainActor
 final class PermissionGuideTests: XCTestCase {
+    func testSystemUIHandoffPrecedesRequestAndSettingsLaunch() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let permission = StaticInputMonitoringPermission(status: .unknown)
+        let model = AppModel(defaults: defaults, permission: permission, previewMode: true)
+        let controls = GuideControls(model: model) {}
+        var events: [String] = []
+        controls.yieldToSystem = { events.append("yield-\(permission.requestCount)") }
+        controls.openSettings = { events.append("settings"); return true }
+        controls.perform(.primary)
+        controls.perform(.alternative)
+        permission.status = .denied
+        model.checkGuidePermission()
+        controls.perform(.primary)
+        XCTAssertEqual(events, ["yield-0", "yield-1", "settings", "yield-1", "settings"])
+        XCTAssertEqual(permission.requestCount, 1)
+    }
+
+    func testReopenContinuesGuideWithoutRaisingItDuringPoll() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let permission = StaticInputMonitoringPermission(status: .denied)
+        let model = AppModel(defaults: defaults, permission: permission, keyboardMonitor: NoopKeyboardMonitor(),
+                             rawHIDTransport: MockRawHIDTransport(), karabinerFileURL: nil,
+                             cornixReportCounter: MockCornixKeyboardReportCounter())
+        let controller = PermissionGuideWindowController.shared
+        controller.show(model: model)
+        defer { controller.close() }
+        let panel = try XCTUnwrap(controller.window as? PermissionPanel)
+        let controls = try XCTUnwrap(panel.controls)
+        XCTAssertEqual(panel.level, .normal)
+        controls.openSettings = { true }
+        controls.showSettings()
+        let before = panel.orderedIndex
+        model.checkGuidePermission()
+        XCTAssertEqual(panel.orderedIndex, before)
+        XCTAssertEqual(ReopenDestination.resolve(for: model), .permissionGuide)
+        XCTAssertEqual(controls.step, .permission)
+        permission.status = .granted
+        XCTAssertEqual(ReopenDestination.resolve(for: model), .permissionGuide)
+        XCTAssertEqual(controls.step, .test)
+        XCTAssertEqual(panel.orderedIndex, before)
+        XCTAssertEqual(permission.requestCount, 0)
+        controller.close()
+        XCTAssertEqual(ReopenDestination.resolve(for: model), .settings)
+    }
+
     func testGrantObservedBeforeGuidePoll() {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

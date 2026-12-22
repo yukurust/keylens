@@ -218,7 +218,7 @@ public struct PermissionGuideView: View {
 }
 
 final class PermissionPanel: NSPanel {
-    fileprivate var controls: GuideControls?
+    private(set) var controls: GuideControls?
 
     static func make(controls: GuideControls) -> PermissionPanel {
         let panel = PermissionPanel(contentRect: NSRect(origin: .zero, size: PermissionGuideView.size),
@@ -228,7 +228,13 @@ final class PermissionPanel: NSPanel {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.isMovableByWindowBackground = true
+        panel.level = .normal
         panel.hidesOnDeactivate = false
+        controls.yieldToSystem = { [weak panel] in
+            // Give up the front before the asynchronous system UI appears.
+            // Keep the guide alive so its permission check and current step survive.
+            panel?.orderBack(nil)
+        }
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         let glass = NSVisualEffectView(frame: panel.contentLayoutRect)
@@ -263,13 +269,7 @@ final class PermissionPanel: NSPanel {
 
     override func becomeKey() {
         super.becomeKey()
-        level = .floating
-    }
-
-    // Keep the System Settings switches accessible even on a small display.
-    override func resignKey() {
-        super.resignKey()
-        level = .normal
+        controls?.model.checkGuidePermission()
     }
 }
 
@@ -302,14 +302,19 @@ public final class PermissionGuideWindowController: NSWindowController {
             }
             window = panel
         }
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
-        guard let controls = (window as? PermissionPanel)?.controls else { return }
+        guard let panel = window as? PermissionPanel, let controls = panel.controls else { return }
+        // A menu or settings shortcut must not enqueue a competing app activation.
         switch action {
-        case .settings: controls.showSettings()
-        case .primary: if model.inputMonitoringStatus == .unknown { controls.perform(.primary) }
-        case nil: break
+        case .settings:
+            controls.showSettings()
+            if controls.feedback.isEmpty { return }
+        case .primary where model.inputMonitoringStatus == .unknown:
+            controls.perform(.primary)
+            return
+        default: break
         }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
     }
 
     public override func close() {
