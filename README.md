@@ -41,6 +41,7 @@ macOS 26（Tahoe）以降向けの、メニューバー常駐型キーボード�
 - **オーバーレイ設定** — フェードアウト時間（既定 1.4 秒）、表示位置のドラッグ調整と保存、画面下部中央へのリセット、手動レイヤー切替、F13〜F19 のレイヤーフォールバック、HID デバイス別レイアウト。
 - **プライバシー重視** — キー入力の内容をディスクに保存せず、ネットワーク送信も行いません。
 - **白黒基調の UI** — アイコンは枠線のないダーク基調の角丸スクエアに、淡いレインボーのソリッドなレンズ枠とドット状の取っ手を配し、ガラス部分のみを立体的な光学レンズとしてホームポジションのキーキャップを大きく拡大して映す KeyLens のモチーフ。メニューバー・権限案内・設定ウィンドウはライト／ダーク両対応のモノクロ基調で、レインボーはアイコン／ロゴのアクセントに限定しています。
+- **Raycast / Spotlight から起動できるメニューバーアプリ** — アプリバンドルは通常アプリ（`LSUIElement=false`）として LaunchServices に登録されるため、Raycast や Spotlight のアプリ検索から見つけて起動できます。起動時はコード側でアクセサリアプリ（`NSApp.setActivationPolicy(.accessory)`）に切り替えるので、Dock アイコンや Cmd+Tab には表示されず、メニューバー常駐の挙動を維持します。メニューバーの常駐アイコンは AppKit の `NSStatusItem` で明示的に生成します。
 
 ## 必要要件
 
@@ -406,10 +407,10 @@ swift run KeyLensHIDDiagnose 30
 ├── scripts/
 │   ├── build-app.sh                     # .app / zip / dmg 生成・ad-hoc 署名・検証
 │   ├── make-icon.sh                     # SVG から icns / PNG を再生成
-│   └── Info.plist                       # Info.plist テンプレート（LSUIElement / KeyLens）
+│   └── Info.plist                       # Info.plist テンプレート（LSUIElement=false / KeyLens）
 ├── Sources/
 │   ├── KeyLens/
-│   │   └── KeyLensApp.swift          # @main SwiftUI App、MenuBarExtra（テンプレートアイコン）
+│   │   └── KeyLensApp.swift             # @main AppKit エントリ（起動時に accessory へ切替）
 │   ├── KeyLensHIDDiagnose/
 │   │   └── main.swift                   # 実機 HID / Vial 診断 CLI
 │   └── KeyLensCore/
@@ -452,7 +453,8 @@ swift run KeyLensHIDDiagnose 30
 │       │   ├── AppDelegate.swift
 │       │   ├── AppEnvironment.swift     # プレビュー / QA 用起動オプション
 │       │   ├── AppModel.swift           # 統合モデル（オプション既定 OFF・カスタム JSON・レイアウト・レイヤー）
-│       │   ├── MenuBarView.swift        # メニューバー
+│       │   ├── StatusBarController.swift # NSStatusItem 常駐アイコン、ネイティブメニュー（旧 MenuBarView 相当）
+│       │   ├── MenuBarView.swift        # SwiftUI メニュー定義（旧 MenuBarExtra 用）
 │       │   ├── GlobalHotKey.swift
 │       │   ├── KarabinerConfigWatcher.swift
 │       │   └── Permissions.swift
@@ -472,6 +474,7 @@ swift run KeyLensHIDDiagnose 30
     ├── CornixSourceClassifierTests.swift
     ├── AppModelTests.swift              # 統合動作（Vial / Karabiner / レイヤー / 再試行）
     ├── ReleaseDefaultsTests.swift       # 既定 OFF、Vial / Karabiner ON/OFF、標準 JIS/US、カスタム JSON、設定永続化・フォールバック
+    ├── StatusBarControllerTests.swift   # NSStatusItem メニュー項目・権限表示・トグル／レイアウト操作
     ├── BrandingRenderTests.swift        # アイコン検証、白黒テーマのオフスクリーン描画、ビルド済み app 起動確認
     └── TestSupport.swift
 ```
@@ -493,6 +496,7 @@ swift test
 - 設定の `UserDefaults` 永続化と、不正値・存在しないカスタム JSON からのフォールバック
 - 新アイコンの黒スクエア・レインボーリング・キーボードグリフ、テンプレートのメニューバー画像、設定／権限案内／オーバーレイのオフスクリーン描画（ライト／ダーク）
 - `dist/KeyLens.app` が存在する場合の Info.plist・アイコン・codesign 済みバンドルの起動確認（未ビルド時はスキップ）
+- `NSStatusItem` の常駐アイコン（テンプレート画像・18pt・表示中）とメニュー項目が、ビルド済み `.app` の起動時に生成されること
 
 カバレッジ確認やスクリーンショット再生成は、ビルド済みアプリと以下のテストで行えます。
 

@@ -5,13 +5,26 @@ import Foundation
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panelController: PanelController?
     private var hotKeyManager: GlobalHotKeyManager?
+    private var statusBarController: StatusBarController?
 
-    public func applicationDidFinishLaunching(_ notification: Notification) {
-        // Menu bar agent: hide Dock icon even when launched unbundled (swift run).
-        NSApp.setActivationPolicy(.accessory)
+    public func applicationWillFinishLaunching(_ notification: Notification) {
+        // The bundle is registered as a regular app (LSUIElement=false) so
+        // LaunchServices/Spotlight/Raycast app search can find KeyLens.
+        // Switch to an accessory process before any scene/window appears so it
+        // stays a menu bar agent: no Dock icon and no Cmd+Tab entry.
+        enforceAccessoryActivationPolicy()
         if let appearance = AppEnvironment.forcedAppearance {
             NSApp.appearance = NSAppearance(named: appearance)
         }
+        // Create the menu bar status item explicitly instead of relying on
+        // SwiftUI's MenuBarExtra scene timing.
+        statusBarController = StatusBarController(model: AppEnvironment.model)
+    }
+
+    public func applicationDidFinishLaunching(_ notification: Notification) {
+        // Keep the accessory policy enforced even if a launch path skipped
+        // applicationWillFinishLaunching (e.g. unbundled `swift run`).
+        enforceAccessoryActivationPolicy()
         let model = AppEnvironment.model
         model.start()
 
@@ -48,14 +61,43 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if model.shouldShowPermissionGuideOnLaunch {
             PermissionGuideWindowController.shared.show(model: model)
         }
+        writeStatusItemDiagnosticsIfRequested()
+        if ProcessInfo.processInfo.environment["KEYLENS_STATUS_ITEM_DIAGNOSTICS"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.writeStatusItemDiagnosticsIfRequested()
+            }
+        }
+    }
+
+    public func applicationDidBecomeActive(_ notification: Notification) {
+        // Guard against any launch path or framework re-promoting the
+        // accessory process back to a regular (Dock-visible) app.
+        enforceAccessoryActivationPolicy()
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
         AppEnvironment.model.stop()
         hotKeyManager?.stop()
+        statusBarController?.invalidate()
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    private func enforceAccessoryActivationPolicy() {
+        if NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    private func writeStatusItemDiagnosticsIfRequested() {
+        guard let path = ProcessInfo.processInfo.environment["KEYLENS_STATUS_ITEM_DIAGNOSTICS"],
+              let controller = statusBarController,
+              let data = try? JSONSerialization.data(
+                withJSONObject: controller.diagnostics(),
+                options: [.prettyPrinted, .sortedKeys]
+              ) else { return }
+        try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
     }
 }

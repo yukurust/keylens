@@ -406,7 +406,10 @@ final class BrandingRenderTests: XCTestCase {
         let info = try XCTUnwrap(NSDictionary(contentsOf: infoURL))
         XCTAssertEqual(info["CFBundleIdentifier"] as? String, "com.yukurust.keylens")
         XCTAssertEqual(info["CFBundleIconFile"] as? String, "KeyLens")
-        XCTAssertEqual(info["LSUIElement"] as? Bool, true)
+        // Regular app registration (not LSUIElement) so LaunchServices,
+        // Spotlight, and Raycast include KeyLens in app search.
+        XCTAssertNotEqual(info["LSUIElement"] as? Bool, true)
+        XCTAssertEqual(info["LSUIElement"] as? Bool ?? false, false)
         let iconURL = app.appendingPathComponent("Contents/Resources/KeyLens.icns")
         let iconData = try Data(contentsOf: iconURL)
         XCTAssertGreaterThan(iconData.count, 10_000)
@@ -419,6 +422,10 @@ final class BrandingRenderTests: XCTestCase {
         var environment = ProcessInfo.processInfo.environment
         environment["KEYLENS_PREVIEW"] = "standard"
         environment["KEYLENS_DISABLE_PERMISSION_ALERT"] = "1"
+        let diagnosticsURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KeyLensStatusItem-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: diagnosticsURL) }
+        environment["KEYLENS_STATUS_ITEM_DIAGNOSTICS"] = diagnosticsURL.path
         process.environment = environment
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -431,6 +438,28 @@ final class BrandingRenderTests: XCTestCase {
         }
         Thread.sleep(forTimeInterval: 1.2)
         XCTAssertTrue(process.isRunning, "built KeyLens.app should stay running in preview mode")
+        let runningApp = NSRunningApplication(processIdentifier: process.processIdentifier)
+        XCTAssertEqual(
+            runningApp?.activationPolicy,
+            .accessory,
+            "built KeyLens.app must run as a menu bar accessory without a Dock icon"
+        )
+        let diagnosticsData = try Data(contentsOf: diagnosticsURL)
+        let diagnostics = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: diagnosticsData) as? [String: Any]
+        )
+        XCTAssertEqual(diagnostics["hasStatusItem"] as? Bool, true)
+        XCTAssertEqual(diagnostics["isVisible"] as? Bool, true)
+        XCTAssertEqual(diagnostics["hasButton"] as? Bool, true)
+        XCTAssertEqual(diagnostics["hasImage"] as? Bool, true)
+        XCTAssertEqual(diagnostics["isTemplate"] as? Bool, true)
+        XCTAssertEqual(diagnostics["imageWidth"] as? Double, 18)
+        XCTAssertEqual(diagnostics["imageHeight"] as? Double, 18)
+        XCTAssertEqual(diagnostics["buttonWindowAttached"] as? Bool, true)
+        XCTAssertEqual(diagnostics["buttonWindowVisible"] as? Bool, true)
+        let statusTitles = diagnostics["menuTitles"] as? [String] ?? []
+        XCTAssertTrue(statusTitles.contains("設定…"))
+        XCTAssertTrue(statusTitles.contains("終了"))
         process.terminate()
         process.waitUntilExit()
         XCTAssertFalse(process.isRunning)
