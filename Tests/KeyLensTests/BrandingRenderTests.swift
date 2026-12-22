@@ -406,7 +406,10 @@ final class BrandingRenderTests: XCTestCase {
         let info = try XCTUnwrap(NSDictionary(contentsOf: infoURL))
         XCTAssertEqual(info["CFBundleIdentifier"] as? String, "com.yukurust.keylens")
         XCTAssertEqual(info["CFBundleIconFile"] as? String, "KeyLens")
-        XCTAssertEqual(info["LSUIElement"] as? Bool, true)
+        // Regular app registration (not LSUIElement) so LaunchServices,
+        // Spotlight, and Raycast include KeyLens in app search.
+        XCTAssertNotEqual(info["LSUIElement"] as? Bool, true)
+        XCTAssertEqual(info["LSUIElement"] as? Bool ?? false, false)
         let iconURL = app.appendingPathComponent("Contents/Resources/KeyLens.icns")
         let iconData = try Data(contentsOf: iconURL)
         XCTAssertGreaterThan(iconData.count, 10_000)
@@ -431,6 +434,12 @@ final class BrandingRenderTests: XCTestCase {
         }
         Thread.sleep(forTimeInterval: 1.2)
         XCTAssertTrue(process.isRunning, "built KeyLens.app should stay running in preview mode")
+        let runningApp = NSRunningApplication(processIdentifier: process.processIdentifier)
+        XCTAssertEqual(
+            runningApp?.activationPolicy,
+            .accessory,
+            "built KeyLens.app must run as a menu bar accessory without a Dock icon"
+        )
         process.terminate()
         process.waitUntilExit()
         XCTAssertFalse(process.isRunning)

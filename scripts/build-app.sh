@@ -89,9 +89,12 @@ fi
 
 plutil -lint "$APP_BUNDLE/Contents/Info.plist" >/dev/null
 
-# Confirm the required agent-app keys survived any template changes.
-if [[ "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$APP_BUNDLE/Contents/Info.plist")" != "true" ]]; then
-    echo "error: LSUIElement must be true (menu bar agent, no Dock icon)" >&2
+# KeyLens must be registered as a regular app (LSUIElement false/absent) so
+# LaunchServices, Spotlight, and Raycast list it in app search. The app hides
+# its Dock icon at launch with NSApp.setActivationPolicy(.accessory).
+LSUI_ELEMENT="$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true)"
+if [[ "$LSUI_ELEMENT" == "true" ]]; then
+    echo "error: LSUIElement must not be true (Raycast/Spotlight app search needs a regular app bundle)" >&2
     exit 1
 fi
 if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP_BUNDLE/Contents/Info.plist")" != "KeyLens" ]]; then

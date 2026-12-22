@@ -6,11 +6,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panelController: PanelController?
     private var hotKeyManager: GlobalHotKeyManager?
 
-    public func applicationDidFinishLaunching(_ notification: Notification) {
-        // Menu bar agent: hide Dock icon even when launched unbundled (swift run).
+    public func applicationWillFinishLaunching(_ notification: Notification) {
+        // The bundle is registered as a regular app (LSUIElement=false) so
+        // LaunchServices/Spotlight/Raycast app search can find KeyLens.
+        // Switch to an accessory process before any scene/window appears so it
+        // stays a menu bar agent: no Dock icon and no Cmd+Tab entry.
         NSApp.setActivationPolicy(.accessory)
         if let appearance = AppEnvironment.forcedAppearance {
             NSApp.appearance = NSAppearance(named: appearance)
+        }
+    }
+
+    public func applicationDidFinishLaunching(_ notification: Notification) {
+        // Keep the accessory policy enforced even if a launch path skipped
+        // applicationWillFinishLaunching (e.g. unbundled `swift run`).
+        if NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
         }
         let model = AppEnvironment.model
         model.start()
