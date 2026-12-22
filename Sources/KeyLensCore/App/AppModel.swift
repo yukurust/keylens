@@ -163,6 +163,7 @@ public final class AppModel: ObservableObject {
                 return
             }
             guard oldValue != positionAdjustmentEnabled else { return }
+            cancelSourceProbe()
             fadeController.setManuallyForced(positionAdjustmentEnabled)
             panelController?.setPositionAdjustmentEnabled(positionAdjustmentEnabled)
             if !positionAdjustmentEnabled {
@@ -213,6 +214,11 @@ public final class AppModel: ObservableObject {
     private var sourceProbeTask: Task<Void, Never>?
     private var probingUsages = Set<UInt32>()
     private var probeStarted: ContinuousClock.Instant?
+    private var probeCounter: CornixReportCounterSample?
+    private var releasedProbeUsages = Set<UInt32>()
+    private var tapHighlights = Set<UInt32>()
+    private var tapClearTask: Task<Void, Never>?
+    private var lastRawActivity: ContinuousClock.Instant?
     public let cornixReportCounter: CornixKeyboardReportCounting?
     private var sourceClassifier = CornixKeyboardSourceClassifier()
     private var hasCornixReportCounterSample = false
@@ -369,6 +375,10 @@ public final class AppModel: ObservableObject {
         }
         rawHIDService.onStatusChange = { [weak self] text in
             self?.rawHIDStatusText = text
+            if self?.rawHIDService.vialLockState.isLocked == true {
+                self?.releasedProbeUsages.removeAll()
+                self?.probeCounter = nil
+            }
         }
         rawHIDService.onEmptyPoll = { [weak self] started in
             guard let self, let probeStarted = self.probeStarted, started >= probeStarted else { return }
@@ -723,7 +733,7 @@ public final class AppModel: ObservableObject {
                 if usage == 0xE1 || usage == 0xE5 { guideShiftPressed.send() }
                 if probe {
                     probingUsages.insert(usage)
-                    scheduleSourceProbe()
+                    scheduleSourceProbe(source: source)
                 } else {
                     showStandardPress(usage, device: resolvedDevice)
                 }
@@ -752,7 +762,13 @@ public final class AppModel: ObservableObject {
             if didReleaseUsage {
                 heldStandardUsages.remove(usage)
                 if probingUsages.remove(usage) != nil {
-                    if probingUsages.isEmpty { cancelSourceProbe() }
+                    // A tap shorter than the polling interval is ambiguous without
+                    // independent BLE evidence. Never replay it as a held key.
+                    if source == .magic, let probeCounter, probeCounter == stableCounter {
+                        releasedProbeUsages.insert(usage)
+                        probeStarted = .now
+                    }
+                    if probingUsages.isEmpty && releasedProbeUsages.isEmpty { cancelSourceProbe() }
                     refreshPresentation()
                     return
                 }
@@ -985,6 +1001,9 @@ public final class AppModel: ObservableObject {
         guard vialRawHIDEnabled, rawHIDConnected else {
             return
         }
+        if !positions.isEmpty || !cornixLayerState.rawHeldPositions.isEmpty || tapDelay.pending != nil {
+            lastRawActivity = .now
+        }
         if activeLayoutID != .cornixLP42 {
             // In automatic mode the Karabiner virtual keyboard hides whether the
             // physical source was Cornix LP or another keyboard. A non-empty
@@ -1195,6 +1214,7 @@ public final class AppModel: ObservableObject {
     // MARK: - Layout switching
 
     private func applyLayoutSelectionChange() {
+        cancelSourceProbe()
         if let presetID = layoutSelection.presetID {
             if presetID == .custom, customPreset == nil {
                 if let path = settings.customLayoutPath {
@@ -1279,11 +1299,26 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    private var stableCounter: CornixReportCounterSample? {
+        guard rawHIDDeviceInfo?.transport?.lowercased().contains("bluetooth") == true,
+              !rawHIDService.vialLockState.isLocked,
+              sourceClassifier.lastDelta == 0,
+              let id = sourceClassifier.lastServiceID,
+              let count = sourceClassifier.lastReportCount, count > 0 else { return nil }
+        if let lastRawActivity, lastRawActivity.duration(to: .now) < .seconds(sourceProbeDelay) { return nil }
+        return CornixReportCounterSample(serviceID: id, reportCount: count)
+    }
+
     /// Wait for matrix evidence before painting virtual HID output. Never
     /// interpret a failed poll, lock or expired timer as an empty report.
-    private func scheduleSourceProbe() {
+    private func scheduleSourceProbe(source: StandardKeyboardSource) {
         probeStarted = .now
-        guard sourceProbeTask == nil else { return }
+        let counter = source == .magic ? stableCounter : nil
+        if sourceProbeTask != nil {
+            if counter != probeCounter { probeCounter = nil }
+            return
+        }
+        probeCounter = counter
         let delay = sourceProbeDelay
         sourceProbeTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
@@ -1295,8 +1330,14 @@ public final class AppModel: ObservableObject {
     private func finishSourceProbe(confirmedEmpty: Bool) {
         refreshPrivacy()
         let usages = probingUsages
-        cancelSourceProbe()
-        guard !usages.isEmpty, !isInputSuppressed, !modifiersOnly,
+        var taps = Set<UInt32>()
+        if confirmedEmpty, !releasedProbeUsages.isEmpty, let probeCounter,
+           probeCounter == stableCounter, probeCounter == cornixReportCounter?.sample() {
+            taps = releasedProbeUsages
+        }
+        resetProbe()
+        guard !usages.isEmpty || !taps.isEmpty, !isInputSuppressed, !modifiersOnly,
+              isPermissionGranted, !positionAdjustmentEnabled,
               layoutSelection == .automatic, vialRawHIDEnabled, rawHIDConnected,
               tapDelay.pending == nil, cornixLayerState.rawHeldPositions.isEmpty,
               rawHIDService.lastMatrix.isEmpty else { return }
@@ -1306,10 +1347,30 @@ public final class AppModel: ObservableObject {
         for usage in usages {
             showStandardPress(usage, device: .builtInMagicKeyboard)
         }
+        if !taps.isEmpty {
+            // Visual feedback only. Do not replay modifiers, layers or remaps.
+            tapHighlights = taps
+            fadeController.showBriefly()
+            tapClearTask?.cancel()
+            tapClearTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(85)) } catch { return }
+                self?.tapHighlights.removeAll()
+                self?.refreshPresentation()
+            }
+        }
         refreshPresentation()
     }
 
     private func cancelSourceProbe() {
+        tapClearTask?.cancel()
+        tapClearTask = nil
+        tapHighlights.removeAll()
+        resetProbe()
+    }
+
+    private func resetProbe() {
+        probeCounter = nil
+        releasedProbeUsages.removeAll()
         probeStarted = nil
         probingUsages.removeAll()
         sourceProbeTask?.cancel()
@@ -1447,7 +1508,7 @@ public final class AppModel: ObservableObject {
                 )
             }
 
-            var pressedIDs = generic.keyIDs(forHeldUsages: visibleUsages)
+            var pressedIDs = generic.keyIDs(forHeldUsages: visibleUsages.union(tapHighlights))
             if isPreviewMode {
                 pressedIDs.formUnion(previewPressedKeyIDs)
             }
