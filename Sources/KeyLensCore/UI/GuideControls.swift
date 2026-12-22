@@ -184,21 +184,27 @@ final class GuideControls: ObservableObject {
         case .retry: retry()
         case .back:
             if step == .menu { move(to: .options) } else { retry() }
-        case .layout:
-            let layouts = LayoutSelection.allCases.filter { $0 != .custom || model.customLayoutName != nil }
-            model.layoutSelection = next(model.layoutSelection, in: layouts)
-        case .position:
-            if position == .bottom {
-                model.placeOverlayAtTop()
-                position = .top
-            } else {
-                model.resetPositionToDefault()
-                position = .bottom
-            }
-        case .theme:
-            objectWillChange.send()
-            model.overlayTheme = next(model.overlayTheme, in: OverlayTheme.allCases)
+        case .layout, .position, .theme:
+            openMenu[action]?()
         }
+    }
+
+    var openMenu: [GuideAction: () -> Void] = [:]
+    var trackingMenu = false
+
+    var layouts: [LayoutSelection] {
+        LayoutSelection.allCases.filter { $0 != .custom || model.customLayoutName != nil }
+    }
+
+    var positions: [Position] {
+        position == .saved ? [.saved, .bottom, .top] : [.bottom, .top]
+    }
+
+    func selectPosition(_ choice: Position) {
+        guard choice != position, choice != .saved else { return }
+        if choice == .top { model.placeOverlayAtTop() }
+        else { model.resetPositionToDefault() }
+        position = choice
     }
 
     private func next<T: Equatable>(_ current: T?, in choices: [T], backwards: Bool = false) -> T {
@@ -210,10 +216,14 @@ final class GuideControls: ObservableObject {
 
     // Plain buttons must also work when macOS keyboard navigation is disabled.
     func handle(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown,
+        guard !trackingMenu, event.type == .keyDown,
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         switch event.keyCode {
         case 48, 123...126:
+            if (event.keyCode == 125 || event.keyCode == 126), let focus, let open = openMenu[focus], step == .options {
+                if !event.isARepeat { open() }
+                return true
+            }
             let backwards = event.keyCode == 123 || event.keyCode == 126 || event.modifierFlags.contains(.shift)
             focus = next(focus, in: actions, backwards: backwards)
         case 36, 49, 76:

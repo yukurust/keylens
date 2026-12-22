@@ -171,6 +171,64 @@ final class PermissionGuideTests: XCTestCase {
         XCTAssertFalse(GuideLaunch.shouldPresent(defaults: defaults, granted: false))
     }
 
+    func testNativeGuidePopupsAndMenuKeyboardOwnership() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults, previewMode: true)
+        model.checkGuidePermission()
+        model.layoutSelection = .magicKeyboardJIS
+        model.positionStore.persist(origin: .zero, screenID: "test")
+        let controls = GuideControls(model: model) { XCTFail("Menu keys must not close the guide") }
+        controls.perform(.later)
+        let panel = PermissionPanel.make(controls: controls)
+        defer { panel.close() }
+        func popups(_ view: NSView) -> [NSPopUpButton] {
+            if let popup = view as? NSPopUpButton { return [popup] }
+            return view.subviews.flatMap { popups($0) }
+        }
+        let content = try XCTUnwrap(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+        let buttons = popups(content)
+        XCTAssertEqual(buttons.count, 3)
+        let layout = try XCTUnwrap(buttons.first { $0.title == "Magic Keyboard (JIS)" })
+        XCTAssertEqual(layout.itemTitles, controls.layouts.map(\.displayName))
+        XCTAssertFalse(layout.itemTitles.contains(LayoutSelection.custom.displayName))
+        XCTAssertGreaterThanOrEqual(layout.bounds.width, layout.intrinsicContentSize.width)
+        let position = try XCTUnwrap(buttons.first { $0.title == "保存した位置" })
+        XCTAssertEqual(position.itemTitles, ["保存した位置", "画面下部", "画面上部"])
+        let theme = try XCTUnwrap(buttons.first { $0.title == "システムに合わせる" })
+        XCTAssertEqual(theme.itemTitles, OverlayTheme.allCases.map(\.rawValue))
+        layout.selectItem(withTitle: LayoutSelection.standardUS.displayName)
+        XCTAssertTrue(layout.sendAction(layout.action, to: layout.target))
+        XCTAssertEqual(model.layoutSelection, .standardUS)
+        XCTAssertEqual(defaults.string(forKey: SettingsKey.layoutSelection), LayoutSelection.standardUS.rawValue)
+        theme.selectItem(withTitle: "ダーク")
+        XCTAssertTrue(theme.sendAction(theme.action, to: theme.target))
+        XCTAssertEqual(model.overlayTheme, .dark)
+        position.selectItem(withTitle: "画面下部")
+        XCTAssertTrue(position.sendAction(position.action, to: position.target))
+        XCTAssertEqual(controls.position, .bottom)
+        XCTAssertFalse(model.positionStore.hasStoredPosition)
+        XCTAssertEqual(controls.positions, [.bottom, .top])
+
+        var opened = 0
+        controls.openMenu[.layout] = { opened += 1 }
+        func key(_ code: UInt16) throws -> Bool {
+            try controls.handle(XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)))
+        }
+        XCTAssertTrue(try key(48))
+        XCTAssertEqual(controls.focus, .layout)
+        XCTAssertTrue(try key(125))
+        XCTAssertTrue(try key(36))
+        XCTAssertEqual(opened, 2)
+        controls.trackingMenu = true
+        for code: UInt16 in [48, 123, 124, 125, 126, 36, 53] { XCTAssertFalse(try key(code)) }
+        XCTAssertEqual(controls.focus, .layout)
+        XCTAssertEqual(controls.step, .options)
+    }
+
     func testPositionThemeAndCornixRecovery() throws {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -184,15 +242,15 @@ final class PermissionGuideTests: XCTestCase {
         controls.perform(.later)
         let panel = PanelController(model: model, positionStore: model.positionStore)
         model.attachPanelController(panel)
-        controls.perform(.theme)
+        model.overlayTheme = .light
         XCTAssertEqual(panel.panel.appearance?.name, .aqua)
-        controls.perform(.theme)
+        model.overlayTheme = .dark
         XCTAssertEqual(panel.panel.appearance?.name, .darkAqua)
-        controls.perform(.theme)
+        model.overlayTheme = .system
         XCTAssertNil(panel.panel.appearance)
-        controls.perform(.position)
+        controls.selectPosition(.top)
         XCTAssertTrue(model.positionStore.hasStoredPosition)
-        controls.perform(.position)
+        controls.selectPosition(.bottom)
         XCTAssertFalse(model.positionStore.hasStoredPosition)
         model.panelController = nil
         model.layoutSelection = .cornixLP42
@@ -278,9 +336,9 @@ final class PermissionGuideTests: XCTestCase {
         XCTAssertEqual(model.keyPresentation(for: "rshift")?.isPressed, true)
         controls.perform(.primary)
         XCTAssertEqual(controls.step, .options)
-        controls.perform(.theme)
+        model.overlayTheme = .light
         XCTAssertEqual(model.overlayTheme, .light)
-        controls.perform(.layout)
+        model.layoutSelection = .standardUS
         XCTAssertEqual(model.layoutSelection, .standardUS)
         try capture("07-options")
         controls.perform(.primary)

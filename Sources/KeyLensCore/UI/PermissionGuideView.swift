@@ -178,27 +178,37 @@ public struct PermissionGuideView: View {
         }
     }
 
-    private func option(_ action: GuideAction, _ label: String, _ value: String) -> some View {
-        Button { controls.perform(action) } label: {
-            HStack {
-                Text(label).fontWeight(.medium)
-                Spacer()
-                Text(value)
-                Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.secondary)
-            }.padding(6).contentShape(Rectangle())
-        }.overlay(ring(action)).accessibilityHint("押すと次の候補に切り替わります")
+    private func option<Value: Equatable>(_ action: GuideAction, _ label: String, _ choices: [Value],
+                                          _ current: Value, title: KeyPath<Value, String>,
+                                          select: @escaping (Value) -> Void) -> some View {
+        HStack {
+            Text(label).fontWeight(.medium).frame(width: 80, alignment: .leading)
+            GuidePopup(controls: controls, action: action, label: label,
+                       titles: choices.map { $0[keyPath: title] },
+                       selected: choices.firstIndex(of: current)) { index in
+                select(choices[index])
+            }
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .fixedSize(horizontal: false, vertical: true)
+            .overlay(ring(action))
+        }.padding(.vertical, 3)
     }
 
     @ViewBuilder private var options: some View {
         title("キーボードの表示を選ぶ")
-        Text("各項目を押すと、次の候補に切り替わります。変更はすぐに保存されます。")
+        Text("変更はすぐに保存されます。")
             .font(.callout).foregroundStyle(.secondary)
         card {
-            option(.layout, "配列", model.layoutSelection.displayName)
+            option(.layout, "配列", controls.layouts, model.layoutSelection, title: \.displayName) {
+                model.layoutSelection = $0
+            }
             Divider()
-            option(.position, "表示位置", controls.position.rawValue)
+            option(.position, "表示位置", controls.positions, controls.position, title: \.rawValue,
+                   select: controls.selectPosition)
             Divider()
-            option(.theme, "テーマ", model.overlayTheme.rawValue)
+            option(.theme, "テーマ", OverlayTheme.allCases, model.overlayTheme, title: \.rawValue) {
+                model.overlayTheme = $0
+            }
         }
         button(.primary, "次へ", prominent: true)
         button(.back, "Shift をもう一度試す")
@@ -214,6 +224,59 @@ public struct PermissionGuideView: View {
         }
         button(.finish, "KeyLens を使い始める", prominent: true)
         button(.back, "表示の選択に戻る")
+    }
+}
+
+private struct GuidePopup: NSViewRepresentable {
+    let controls: GuideControls
+    let action: GuideAction
+    let label: String
+    let titles: [String]
+    let selected: Int?
+    let select: (Int) -> Void
+
+    @MainActor
+    final class Coordinator: NSObject, NSMenuDelegate {
+        var popup: GuidePopup
+        init(_ popup: GuidePopup) { self.popup = popup }
+
+        func menuWillOpen(_ menu: NSMenu) {
+            popup.controls.trackingMenu = true
+            popup.controls.focus = popup.action
+        }
+
+        func menuDidClose(_ menu: NSMenu) {
+            popup.controls.trackingMenu = false
+        }
+
+        @objc func choose(_ sender: NSPopUpButton) {
+            let index = sender.indexOfSelectedItem
+            guard popup.titles.indices.contains(index), index != popup.selected else { return }
+            popup.select(index)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        button.setAccessibilityLabel(label)
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.choose(_:))
+        button.menu?.delegate = context.coordinator
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        controls.openMenu[action] = { [weak button] in button?.performClick(nil) }
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        guard !controls.trackingMenu else { return }
+        context.coordinator.popup = self
+        if button.itemTitles != titles {
+            button.removeAllItems()
+            button.addItems(withTitles: titles)
+        }
+        if let selected, button.indexOfSelectedItem != selected { button.selectItem(at: selected) }
     }
 }
 
