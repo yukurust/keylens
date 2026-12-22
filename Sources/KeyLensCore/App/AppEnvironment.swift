@@ -52,6 +52,7 @@ public enum AppEnvironment {
         switch lower {
         case "appearance", "display", "表示": return .appearance
         case "integrations", "input", "入力", "連携": return .integrations
+        case "privacy", "プライバシー": return .privacy
         case "about", "このアプリについて": return .about
         default: return .general
         }

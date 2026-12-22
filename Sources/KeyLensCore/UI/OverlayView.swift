@@ -204,7 +204,7 @@ public struct KeyboardOverlayView: View {
             model.presentations.map { ($0.keyID, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let isVisible = model.isOverlayShown || model.positionAdjustmentEnabled
+        let isVisible = !model.isInputSuppressed && (model.isOverlayShown || model.positionAdjustmentEnabled)
         let spacing = geometry.glassContainerSpacing
         let style = model.activeLayoutID == .cornixLP42 ? model.cornixStyles[model.layerStatus.index, default: .init()] : nil
 
@@ -245,6 +245,12 @@ public struct KeyboardOverlayView: View {
         .blur(radius: isVisible || reduceMotion ? 0 : 4)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: isVisible)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.activeLayoutID)
+        .transaction { transaction in
+            if reduceMotion || model.isInputSuppressed {
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+        }
         .allowsHitTesting(model.positionAdjustmentEnabled)
     }
 }

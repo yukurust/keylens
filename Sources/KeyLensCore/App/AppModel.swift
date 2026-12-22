@@ -6,6 +6,52 @@ import Foundation
 /// unit-tested without physical keyboards or TCC permission.
 @MainActor
 public final class AppModel: ObservableObject {
+    @Published public var isPaused = false {
+        didSet {
+            guard oldValue != isPaused else { return }
+            defaults.set(isPaused, forKey: "privacy.paused")
+            clearPrivateInput()
+        }
+    }
+    @Published var modifiersOnly = false {
+        didSet {
+            defaults.set(modifiersOnly, forKey: "privacy.modifiersOnly")
+            clearPrivateInput()
+        }
+    }
+    @Published var excludedApps: Set<String> = [] {
+        didSet {
+            defaults.set(excludedApps.sorted(), forKey: "privacy.excludedApps")
+            refreshPrivacy()
+        }
+    }
+    @Published var pauseShortcut: PauseShortcut = .p {
+        didSet {
+            defaults.set(pauseShortcut.rawValue, forKey: "privacy.shortcut")
+            registerShortcuts?()
+        }
+    }
+    @Published var pauseShortcutUnavailable = false
+    @Published var automaticSuppression: String? {
+        didSet { clearPrivateInput() }
+    }
+    var registerShortcuts: (() -> Void)?
+    var inputContext: (() -> InputContext)?
+    var privacyTimer: Timer?
+
+    private func clearPrivateInput() {
+        panelController?.hideImmediately()
+        rawHIDService.discardPrivateMatrix()
+        previewPressedKeyIDs.removeAll()
+        hasReceivedKeyboardInput = false
+        keyboardSourceStatusText = "入力元判定: 未判定"
+        lastKeyboardInputDiagnosticsText = "最終入力: なし"
+        clearHeldInputStateForLayoutSwitch()
+        if positionAdjustmentEnabled { positionAdjustmentEnabled = false }
+        fadeController.reset()
+        refreshPresentation()
+    }
+
     // MARK: - Dependencies
 
     public let defaults: UserDefaults
@@ -109,6 +155,10 @@ public final class AppModel: ObservableObject {
 
     @Published public var positionAdjustmentEnabled: Bool = false {
         didSet {
+            if positionAdjustmentEnabled && isInputSuppressed {
+                positionAdjustmentEnabled = false
+                return
+            }
             guard oldValue != positionAdjustmentEnabled else { return }
             fadeController.setManuallyForced(positionAdjustmentEnabled)
             panelController?.setPositionAdjustmentEnabled(positionAdjustmentEnabled)
@@ -178,6 +228,10 @@ public final class AppModel: ObservableObject {
         let store = SettingsStore(defaults: defaults)
         self.defaults = defaults
         self.cornixStyles = CornixStyle.load(defaults)
+        self.isPaused = defaults.bool(forKey: "privacy.paused")
+        self.modifiersOnly = defaults.bool(forKey: "privacy.modifiersOnly")
+        self.excludedApps = Set(defaults.stringArray(forKey: "privacy.excludedApps") ?? [])
+        self.pauseShortcut = PauseShortcut(rawValue: defaults.string(forKey: "privacy.shortcut") ?? "") ?? .p
         self.settings = store
         self.isPreviewMode = previewMode
         self.karabinerFileURL = karabinerFileURL
@@ -287,6 +341,11 @@ public final class AppModel: ObservableObject {
         }
 
         // Standard keyboard HID callbacks
+        (keyboardMonitor as? IOKitKeyboardMonitor)?.acceptsInput = { [weak self] in
+            guard let self else { return false }
+            self.refreshPrivacy()
+            return !self.isInputSuppressed
+        }
         keyboardMonitor.onEvent = { [weak self] event in
             self?.handleKeyboardEvent(event)
         }
@@ -315,9 +374,11 @@ public final class AppModel: ObservableObject {
             self?.applyFetchedVialKeymap(keymap)
         }
         rawHIDService.onDiagnosticsChange = { [weak self] text in
-            self?.rawHIDDiagnosticsText = text
+            guard let self, self.vialRawHIDEnabled else { return }
+            self.rawHIDDiagnosticsText = text
         }
 
+        if isPaused || modifiersOnly { rawHIDService.discardPrivateMatrix() }
         refreshPermissions()
 
         // Restore a previously selected custom layout. Invalid persisted files
@@ -393,6 +454,7 @@ public final class AppModel: ObservableObject {
 
     public func stop() {
         tapDelay.cancel()
+        privacyTimer?.invalidate()
         hasStarted = false
         cancelSourceProbe()
         karabinerWatcher?.stop()
@@ -588,7 +650,11 @@ public final class AppModel: ObservableObject {
     }
 
     internal func handleKeyboardEvent(_ event: KeyboardHIDEvent) {
-        guard isPermissionGranted, event.usagePage == 0x07 else { return }
+        refreshPrivacy()
+        guard !isInputSuppressed, isPermissionGranted, event.usagePage == 0x07,
+              !modifiersOnly || (0xE0...0xE7).contains(event.usage),
+              event.isDown || heldStandardUsages.contains(event.usage),
+              !event.isRepeat || heldStandardUsages.contains(event.usage) else { return }
         let keyCode = JISKeyTable.keyCode(forHIDUsage: event.usage)
         let fadeToken = "hid-\(event.usage)"
         let sourceResolution = resolvePhysicalSource(for: event)
@@ -599,7 +665,6 @@ public final class AppModel: ObservableObject {
         updateSourceDiagnostics(
             source: source,
             resolvedDevice: resolvedDevice,
-            event: event,
             isVirtualKeyboard: isVirtualKeyboard
         )
         activeDeviceInfo = resolvedDevice
@@ -810,7 +875,6 @@ public final class AppModel: ObservableObject {
     private func updateSourceDiagnostics(
         source: StandardKeyboardSource,
         resolvedDevice: HIDDeviceInfo,
-        event: KeyboardHIDEvent,
         isVirtualKeyboard: Bool
     ) {
         let sourceText: String
@@ -829,10 +893,7 @@ public final class AppModel: ObservableObject {
             sourceText = resolvedDevice.displayName
         }
         keyboardSourceStatusText = "入力元判定: \(sourceText)"
-        let keyCode = JISKeyTable.keyCode(forHIDUsage: event.usage) ?? "unknown"
-        let label = JISKeyTable.label(for: keyCode, shifted: isShiftHeld())
-        let direction = event.isDown ? "押下" : "解放"
-        lastKeyboardInputDiagnosticsText = "最終入力: \(sourceText) / \(direction) / \(label) (usage 0x\(String(format: "%02X", event.usage)))"
+        lastKeyboardInputDiagnosticsText = "入力を検出しました"
     }
 
     private func feedStandardKarabinerPress(usage: UInt32, keyCode: String, device: HIDDeviceInfo) {
@@ -895,6 +956,8 @@ public final class AppModel: ObservableObject {
     }
 
     internal func handleRawMatrixUpdate(_ positions: Set<MatrixPosition>) {
+        refreshPrivacy()
+        guard !isInputSuppressed, !modifiersOnly else { return }
         guard vialRawHIDEnabled, rawHIDConnected else {
             return
         }
@@ -1074,7 +1137,7 @@ public final class AppModel: ObservableObject {
         // standard HID output until they are released. Keep Raw HID matrix
         // polling active even while the overlay is hidden so a held layer key
         // can wake the overlay and show the target layer's keymap.
-        let shouldPoll = !isPreviewMode
+        let shouldPoll = !isPreviewMode && !isInputSuppressed && !modifiersOnly
             && vialRawHIDEnabled
             && rawHIDConnected
             && (activeLayoutID == .cornixLP42 || needsRawMatrixSourceDetection)
@@ -1250,7 +1313,7 @@ public final class AppModel: ObservableObject {
                 resolver: resolver,
                 activeLayer: status.index
             )
-            let rawModeActive = vialRawHIDEnabled && rawHIDConnected
+            let rawModeActive = vialRawHIDEnabled && rawHIDConnected && !modifiersOnly
 
             var pressedIDs = Set<String>()
             if rawModeActive {
@@ -1426,7 +1489,7 @@ public final class AppModel: ObservableObject {
         }
         presentations = newPresentations
         layerStatus = newLayerStatus
-        let visible = fadeController.isOverlayVisible || positionAdjustmentEnabled
+        let visible = !isInputSuppressed && (fadeController.isOverlayVisible || positionAdjustmentEnabled)
         let changed = visible != isOverlayShown
         isOverlayShown = visible
         panelController?.updateLayout(for: currentPreset)
@@ -1672,7 +1735,7 @@ public final class AppModel: ObservableObject {
     /// Dev-only preview state for visual smoke tests. It does not persist settings
     /// and never enables HID polling.
     public func configurePreview(layoutID: LayoutPresetID) {
-        guard isPreviewMode else { return }
+        guard isPreviewMode, !isInputSuppressed, !modifiersOnly else { return }
         clearHeldInputStateForLayoutSwitch()
         activeLayoutID = layoutID
         previewPressedKeyIDs = []
