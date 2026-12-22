@@ -73,7 +73,7 @@ final class StatusBarControllerTests: XCTestCase {
         let titles = menu.items.map(\.title)
 
         XCTAssertTrue(titles.contains("入力監視が未許可です"))
-        XCTAssertTrue(titles.contains("許可をリクエスト"))
+        XCTAssertFalse(titles.contains("許可をリクエスト"))
         XCTAssertTrue(titles.contains("システム設定を開く（入力監視）"))
         XCTAssertTrue(titles.contains("権限の案内を表示…"))
     }
