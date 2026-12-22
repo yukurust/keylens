@@ -120,4 +120,72 @@ final class PrivacyTests: XCTestCase {
         model.handleRawMatrixUpdate(thumb)
         XCTAssertFalse(model.isOverlayShown)
     }
+
+    func testPrivacyClearsGuideAndRejectsPreviouslyEnabledMenuItem() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = makeModel(defaults)
+        let guide = GuideControls(model: model) {}
+        let builder = StatusMenuBuilder(model: model)
+        let menu = NSMenu()
+        builder.rebuild(menu)
+        XCTAssertEqual(menu.items.filter { $0.title.hasPrefix("表示を試す") }.count, 1)
+        let item = try XCTUnwrap(menu.item(withTitle: "表示を試す"))
+        for manual in [true, false] {
+            model.handleKeyboardEvent(press(0xE1))
+            XCTAssertTrue(guide.received)
+            if manual { model.isPaused = true }
+            else { model.automaticSuppression = "セキュア入力中" }
+            model.guideShiftPressed.send()
+            XCTAssertFalse(guide.received)
+            XCTAssertEqual(guide.actions, [.later, .close])
+            builder.activate(item)
+            XCTAssertFalse(model.fadeController.isOverlayVisible)
+            builder.rebuild(menu)
+            XCTAssertEqual(menu.item(withTitle: "表示を試す")?.isEnabled, false)
+            model.isPaused = false
+            model.automaticSuppression = nil
+            XCTAssertFalse(guide.received)
+        }
+    }
+
+    func testProtectedCornixHoldCannotReactivateAfterResume() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let transport = MockRawHIDTransport()
+        let model = makeModel(defaults, transport: transport)
+        model.layoutSelection = .cornixLP42
+        model.vialRawHIDEnabled = true
+        model.start()
+        defer { model.stop() }
+        transport.simulateConnect(.cornixLP)
+        model.handleRawMatrixUpdate([.init(row: 7, col: 5)])
+        XCTAssertTrue(model.fadeController.isPressed)
+        model.automaticSuppression = "除外アプリを使用中"
+        model.automaticSuppression = nil
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.layerStatus.index, 0)
+        XCTAssertFalse(model.fadeController.isPressed)
+        XCTAssertFalse(model.isOverlayShown)
+        XCTAssertFalse(model.presentations.contains(where: \.isPressed))
+    }
+
+    func testPausedExampleUsesManualConfigurationWithoutWakingPanel() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = makeModel(defaults)
+        model.layoutSelection = .cornixLP42
+        model.selectManualLayer(1)
+        model.overlayTheme = .dark
+        model.setFadeOutDelay(2)
+        let example = KeyboardExample(preset: model.currentPreset, keymap: model.currentCornixKeymap(),
+                                      layer: model.manualLayerIndex)
+        XCTAssertEqual(example.keys.map(\.mainLabel), model.presentations.map(\.mainLabel))
+        model.isPaused = true
+        XCTAssertTrue(example.presentations(pressed: example.sequence.first).contains(where: \.isPressed))
+        XCTAssertEqual(makeModel(defaults).overlayTheme, .dark)
+        XCTAssertEqual(model.fadeController.delay, model.fadeOutDelay)
+        XCTAssertFalse(model.isOverlayShown)
+        XCTAssertFalse(model.hasReceivedKeyboardInput)
+    }
 }

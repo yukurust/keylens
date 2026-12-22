@@ -47,7 +47,7 @@ public final class AppModel: ObservableObject {
         rawHIDService.discardPrivateMatrix()
         previewPressedKeyIDs.removeAll()
         hasReceivedKeyboardInput = false
-        keyboardSourceStatusText = "入力元判定: 未判定"
+        keyboardSourceStatusText = vialRawHIDEnabled ? "入力元判定: 未判定" : "入力元判定: 未判定（Vial Raw HID 連携 OFF）"
         lastKeyboardInputDiagnosticsText = "最終入力: なし"
         clearHeldInputStateForLayoutSwitch()
         if positionAdjustmentEnabled { positionAdjustmentEnabled = false }
