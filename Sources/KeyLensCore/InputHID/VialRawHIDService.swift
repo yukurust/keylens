@@ -95,6 +95,9 @@ public final class VialRawHIDService {
     public var onStatusChange: ((String) -> Void)?
     public var onDefinitionFetched: ((VialKeyboardDefinition) -> Void)?
     public var onKeymapFetched: ((VialKeymap) -> Void)?
+    // Unlike a synthetic release on lock/disconnect, this is a successful
+    // sample. Pass the request start time to reject in-flight stale replies.
+    var onEmptyPoll: ((ContinuousClock.Instant) -> Void)?
     public var onMatrixUpdate: ((Set<MatrixPosition>) -> Void)?
     public var onDiagnosticsChange: ((String) -> Void)?
 
@@ -586,6 +589,7 @@ public final class VialRawHIDService {
                 }
                 if !self.isFetchingKeymap && !self.isFetchingDefinition {
                     do {
+                        let started = ContinuousClock.now
                         let report = try await self.performRequest(
                             VialProtocol.matrixPollRequest(),
                             timeout: 0.35,
@@ -617,6 +621,7 @@ public final class VialRawHIDService {
                             self.notifyDiagnostics()
                         }
                         self.lastPollError = nil
+                        if pressed.isEmpty { self.onEmptyPoll?(started) }
                     } catch {
                         if Task.isCancelled { break }
                         // Keep polling on transient errors, but avoid a tight loop.
