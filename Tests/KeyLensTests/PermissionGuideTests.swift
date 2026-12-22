@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import KeyLensCore
 
@@ -94,17 +95,157 @@ final class PermissionGuideTests: XCTestCase {
         XCTAssertFalse(model.shouldShowPermissionGuideOnLaunch)
         XCTAssertTrue(model.isPermissionGranted)
         XCTAssertEqual(monitor.startCount, 1)
-        XCTAssertTrue(try press(48))
-        XCTAssertEqual(controls.focus, .close)
-        XCTAssertTrue(try press(124))
-        XCTAssertEqual(controls.focus, .primary)
         XCTAssertTrue(try press(36))
-        XCTAssertEqual(closed, 1)
+        XCTAssertTrue(try press(49))
+        XCTAssertEqual(controls.step, .test)
+        XCTAssertEqual(closed, 0)
+        XCTAssertTrue(try press(48))
+        XCTAssertEqual(controls.focus, .help)
+        XCTAssertTrue(try press(124))
+        XCTAssertEqual(controls.focus, .later)
+        XCTAssertTrue(try press(36))
+        XCTAssertEqual(controls.step, .options)
         XCTAssertTrue(try press(53))
-        XCTAssertEqual(closed, 2)
+        XCTAssertEqual(closed, 1)
         permission.status = .denied
         model.checkGuidePermission()
         XCTAssertFalse(model.isPermissionGranted)
         XCTAssertEqual(monitor.startCount, 1)
+    }
+
+    func testLaunchAfterRestartAndSkip() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(GuideLaunch.shouldPresent(defaults: defaults, granted: true))
+        XCTAssertTrue(GuideLaunch.shouldPresent(defaults: defaults, granted: false))
+        defaults.set(true, forKey: GuideLaunch.pending)
+        XCTAssertTrue(GuideLaunch.shouldPresent(defaults: defaults, granted: true))
+        defaults.set(false, forKey: GuideLaunch.pending)
+        XCTAssertFalse(GuideLaunch.shouldPresent(defaults: defaults, granted: false))
+    }
+
+    func testPositionThemeAndCornixRecovery() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults, permission: StaticInputMonitoringPermission(status: .granted),
+                             keyboardMonitor: NoopKeyboardMonitor(), rawHIDTransport: MockRawHIDTransport(),
+                             fadeScheduler: ManualFadeScheduler(), karabinerFileURL: nil,
+                             cornixReportCounter: MockCornixKeyboardReportCounter())
+        model.start()
+        defer { model.stop() }
+        let controls = GuideControls(model: model) {}
+        controls.perform(.later)
+        let panel = PanelController(model: model, positionStore: model.positionStore)
+        model.attachPanelController(panel)
+        controls.perform(.theme)
+        XCTAssertEqual(panel.panel.appearance?.name, .aqua)
+        controls.perform(.theme)
+        XCTAssertEqual(panel.panel.appearance?.name, .darkAqua)
+        controls.perform(.theme)
+        XCTAssertNil(panel.panel.appearance)
+        controls.perform(.position)
+        XCTAssertTrue(model.positionStore.hasStoredPosition)
+        controls.perform(.position)
+        XCTAssertFalse(model.positionStore.hasStoredPosition)
+        model.panelController = nil
+        model.layoutSelection = .cornixLP42
+        model.vialRawHIDEnabled = true
+        controls.perform(.back)
+        model.guideShiftPressed.send()
+        controls.perform(.help)
+        XCTAssertEqual(controls.actions.first, .reconnect)
+        controls.perform(.reconnect)
+        XCTAssertEqual(controls.step, .test)
+        XCTAssertFalse(controls.received)
+    }
+
+    func testShiftRecoveryAndOptions() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let permission = StaticInputMonitoringPermission(status: .unknown)
+        let monitor = NoopKeyboardMonitor()
+        let model = AppModel(defaults: defaults, permission: permission, keyboardMonitor: monitor,
+                             rawHIDTransport: MockRawHIDTransport(), fadeScheduler: ManualFadeScheduler(),
+                             karabinerFileURL: nil, cornixReportCounter: MockCornixKeyboardReportCounter())
+        model.start()
+        defer { model.stop() }
+        var closed = false
+        let controls = GuideControls(model: model) { closed = true }
+        func capture(_ name: String) throws {
+            guard let directory = ProcessInfo.processInfo.environment["KEYLENS_GUIDE_SCREENSHOTS"] else { return }
+            for dark in [false, true] {
+                let host = NSHostingView(rootView: PermissionGuideView(controls: controls))
+                host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                host.frame = NSRect(origin: .zero, size: PermissionGuideView.size)
+                host.layoutSubtreeIfNeeded()
+                host.displayIfNeeded()
+                let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                try data.write(to: URL(fileURLWithPath: directory)
+                    .appendingPathComponent(name + (dark ? "-dark.png" : "-light.png")))
+            }
+        }
+        func key(_ usage: UInt32, down: Bool = true) {
+            monitor.onEvent?(KeyboardHIDEvent(device: HIDDeviceInfo(vendorID: 1, productID: 2,
+                productName: "Test", transport: "USB"), usagePage: 7, usage: usage,
+                value: down ? 1 : 0, isDown: down))
+        }
+        try capture("01-permission")
+        permission.status = .denied
+        model.refreshPermissions()
+        controls.perform(.refresh)
+        try capture("02-denied")
+        permission.status = .granted
+        model.refreshPermissions()
+        key(40)
+        key(44)
+        key(225, down: false)
+        XCTAssertFalse(controls.received)
+        try capture("03-wait")
+        controls.perform(.help)
+        XCTAssertEqual(controls.actions.first, .restart)
+        controls.perform(.restart)
+        XCTAssertEqual(monitor.startCount, 2)
+        XCTAssertTrue(controls.restarted)
+        controls.perform(.help)
+        try capture("04-restart")
+        key(225)
+        XCTAssertEqual(model.keyPresentation(for: "lshift")?.isPressed, true)
+        XCTAssertTrue(model.isOverlayShown)
+        XCTAssertTrue(controls.received)
+        XCTAssertEqual(controls.step, .test)
+        XCTAssertFalse(closed)
+        try capture("05-detected")
+        key(225, down: false)
+        model.positionStore.persist(origin: .zero, screenID: "test")
+        controls.perform(.help)
+        XCTAssertEqual(controls.actions.first, .reset)
+        try capture("06-position")
+        controls.perform(.reset)
+        XCTAssertFalse(model.positionStore.hasStoredPosition)
+        XCTAssertFalse(controls.received)
+        controls.perform(.primary)
+        XCTAssertEqual(controls.step, .test)
+        key(229)
+        XCTAssertEqual(model.keyPresentation(for: "rshift")?.isPressed, true)
+        controls.perform(.primary)
+        XCTAssertEqual(controls.step, .options)
+        controls.perform(.theme)
+        XCTAssertEqual(model.overlayTheme, .light)
+        controls.perform(.layout)
+        XCTAssertEqual(model.layoutSelection, .standardUS)
+        try capture("07-options")
+        controls.perform(.primary)
+        try capture("08-menu")
+        XCTAssertEqual(controls.step, .menu)
+        controls.perform(.finish)
+        XCTAssertTrue(closed)
+        let reopened = GuideControls(model: model) {}
+        XCTAssertFalse(reopened.received)
+        permission.status = .denied
+        model.refreshPermissions()
+        XCTAssertFalse(controls.received)
+        XCTAssertEqual(controls.step, .permission)
     }
 }

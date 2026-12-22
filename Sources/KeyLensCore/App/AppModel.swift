@@ -133,6 +133,7 @@ public final class AppModel: ObservableObject {
     private var karabinerState = KarabinerState()
     private var cornixLayerState: CornixLayerState
     @Published private(set) var hasReceivedKeyboardInput = false
+    let guideShiftPressed = PassthroughSubject<Void, Never>()
     private var hasStarted = false
     private var karabinerWatcher: KarabinerConfigWatcher?
     private var heldStandardUsages: Set<UInt32> = []
@@ -400,6 +401,7 @@ public final class AppModel: ObservableObject {
 
     public func attachPanelController(_ controller: PanelController) {
         panelController = controller
+        applyOverlayTheme()
         controller.updateLayout(for: currentPreset)
         controller.setPositionAdjustmentEnabled(positionAdjustmentEnabled)
         controller.overlayVisibilityChanged(isOverlayShown)
@@ -561,7 +563,7 @@ public final class AppModel: ObservableObject {
         if ProcessInfo.processInfo.environment["KEYLENS_DISABLE_PERMISSION_ALERT"] == "1" {
             return false
         }
-        return inputMonitoringStatus != .granted
+        return GuideLaunch.shouldPresent(defaults: defaults, granted: isPermissionGranted)
     }
 
     // MARK: - Standard HID input
@@ -629,6 +631,7 @@ public final class AppModel: ObservableObject {
                     handleGenericLayerKeyDown(usage: usage)
                 }
                 heldStandardUsages.insert(event.usage)
+                if usage == 0xE1 || usage == 0xE5 { guideShiftPressed.send() }
                 fadeController.keyDown(keyID: fadeToken)
                 _ = cornixLayerState.handleFallbackHIDEvent(usage: event.usage, isDown: true)
                 if let keyCode {

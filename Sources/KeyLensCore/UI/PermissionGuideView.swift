@@ -1,90 +1,12 @@
 import AppKit
 import SwiftUI
 
-enum GuideAction: Hashable {
-    case primary, refresh, alternative, close
-
-    static func actions(granted: Bool) -> [Self] {
-        granted ? [.primary, .refresh, .close] : [.primary, .refresh, .alternative, .close]
-    }
-
-    static func next(after current: Self?, backwards: Bool, granted: Bool) -> Self {
-        let choices = actions(granted: granted)
-        guard let current, let index = choices.firstIndex(of: current) else {
-            return backwards ? .close : .primary
-        }
-        return choices[(index + (backwards ? choices.count - 1 : 1)) % choices.count]
-    }
-}
-
-@MainActor
-final class GuideControls: ObservableObject {
-    @Published var focus: GuideAction?
-    @Published var feedback = ""
-    let model: AppModel
-    let onClose: () -> Void
-
-    init(model: AppModel, onClose: @escaping () -> Void) {
-        self.model = model
-        self.onClose = onClose
-    }
-
-    var openSettings: @MainActor () -> Bool = SystemSettingsLauncher.openInputMonitoringSettings
-    var revealApp: () -> Void = {
-        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-    }
-
-    func showSettings() {
-        feedback = openSettings() ? "" : "システム設定 → プライバシーとセキュリティ → 入力監視を開いてください。"
-    }
-
-    func perform(_ action: GuideAction) {
-        switch action {
-        case .close: onClose()
-        case .primary:
-            switch model.inputMonitoringStatus {
-            case .granted: onClose()
-            case .unknown:
-                model.requestInputMonitoringPermission()
-                if model.inputMonitoringStatus == .unknown {
-                    feedback = "確認画面が出ない場合は、下の「システム設定を開く」を押してください。"
-                }
-            case .denied: showSettings()
-            }
-        case .refresh:
-            model.restartInputMonitoring()
-            feedback = model.isPermissionGranted
-                ? "入力監視を再開始しました。Shift キーで確認してください。"
-                : "オンでも未許可なら、一覧から削除し、このアプリを追加して開き直してください。"
-        case .alternative:
-            if model.inputMonitoringStatus == .unknown { showSettings() }
-            else { revealApp() }
-        }
-    }
-
-    // Plain buttons must also work when macOS keyboard navigation is disabled.
-    func handle(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown,
-              event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
-        switch event.keyCode {
-        case 48, 123...126:
-            let backwards = event.keyCode == 123 || event.keyCode == 126 || event.modifierFlags.contains(.shift)
-            focus = GuideAction.next(after: focus, backwards: backwards, granted: model.isPermissionGranted)
-        case 36, 49, 76:
-            if !event.isARepeat { perform(focus ?? .primary) }
-        case 53: onClose()
-        default: return false
-        }
-        return true
-    }
-}
-
 public struct PermissionGuideView: View {
-    static let size = CGSize(width: 500, height: 510)
+    static let size = CGSize(width: 510, height: 510)
     @ObservedObject private var model: AppModel
     @ObservedObject private var controls: GuideControls
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var unknown: Bool { model.inputMonitoringStatus == .unknown }
-    private var ready: Bool { model.isPermissionGranted }
 
     public init(model: AppModel, onClose: @escaping () -> Void) {
         self.init(controls: GuideControls(model: model, onClose: onClose))
@@ -95,114 +17,199 @@ public struct PermissionGuideView: View {
         self.model = controls.model
     }
 
+    private var stage: Int {
+        switch controls.step {
+        case .permission: 1
+        case .test, .recovery: 2
+        case .options: 3
+        case .menu: 4
+        }
+    }
+
     public var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 18) {
-                keycap("⌘", angle: -14)
-                BrandMark(size: 94).shadow(color: .black.opacity(0.16), radius: 8, y: 5)
-                keycap(ready ? "✓" : "↵", angle: 14)
-            }
-            .accessibilityHidden(true)
-            Text(ready ? (model.hasReceivedKeyboardInput ? "入力を確認しました" : "入力監視は許可済みです") : "KeyLens へようこそ")
-                .font(.system(size: 26, weight: .bold, design: .rounded))
-                .padding(.top, 10)
-            Text(ready ? "Shift キーを押して、画面のキーボードが光るか確認してください。" : "押したキーが、画面上のキーボードで光ります。")
-                .font(.system(size: 14)).foregroundStyle(.secondary).padding(.top, 6)
-            permissionCard.padding(.vertical, 20)
-            Button { controls.perform(.primary) } label: {
-                HStack {
-                    Text(ready ? "KeyLens を使い始める" : unknown ? "入力監視の許可を求める" : "システム設定を開く")
-                    Image(systemName: ready ? "arrow.right" : "arrow.up.right")
+        VStack(spacing: controls.step == .permission ? 9 : 14) {
+            HStack {
+                BrandMark(size: 32)
+                Text("KeyLens").font(.headline)
+                Spacer()
+                ForEach(1...4, id: \.self) { index in
+                    Capsule().fill(.primary.opacity(index <= stage ? 0.8 : 0.14))
+                        .frame(width: 18, height: 4)
                 }
-                .font(.system(size: 14, weight: .semibold))
-                .frame(maxWidth: .infinity, minHeight: 42)
-                .foregroundStyle(BrandPalette.primaryButtonForeground)
-                .background(BrandPalette.primaryButtonBackground, in: Capsule())
-                .contentShape(Capsule())
+                Text("\(stage) / 4").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            .overlay(ring(.primary))
-            HStack(spacing: 24) {
-                Button(ready ? "入力監視を再開始" : "許可を再確認") { controls.perform(.refresh) }
-                .overlay(ring(.refresh))
-                if !ready {
-                    Button(unknown ? "システム設定を開く" : "このアプリを Finder で表示") { controls.perform(.alternative) }
-                        .overlay(ring(.alternative))
-                }
+            Spacer(minLength: 0)
+            switch controls.step {
+            case .permission: permission
+            case .test: test
+            case .recovery: recovery
+            case .options: options
+            case .menu: menu
             }
-            .font(.system(size: 13, weight: .medium)).padding(.top, 14)
-            Label("入力内容をディスクに保存したり、外部に送信したりしません。", systemImage: "lock")
-                .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 20)
+            Spacer(minLength: 0)
+            Divider()
+            HStack {
+                Image(nsImage: BrandAssets.menuBarImage())
+                Text("メニューバーから案内を開き直せます。")
+                Spacer()
+                button(.close, controls.step == .menu ? "閉じる" : "あとで設定")
+            }
+            .foregroundStyle(.secondary).font(.callout)
         }
-        .padding(.horizontal, 34)
+        .padding(.horizontal, 30).padding(.vertical, 22)
         .frame(width: Self.size.width, height: Self.size.height)
-        .overlay(alignment: .topTrailing) {
-            Button(action: controls.onClose) {
-                Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
-                    .frame(width: 28, height: 28).background(.primary.opacity(0.07), in: Circle())
-            }
-            .accessibilityLabel("閉じる")
-            .overlay(ring(.close))
-            .keyboardShortcut(.cancelAction)
-            .padding(16)
-        }
         .buttonStyle(.plain)
         .background(alignment: .top) {
-            BrandPalette.rainbowGradient.opacity(0.16)
+            BrandPalette.rainbowGradient.opacity(0.17)
                 .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom))
-                .frame(height: 176)
+                .frame(height: 190)
         }
-        .background {
-            BrandPalette.windowBackground.opacity(0.82)
-                .gesture(WindowDragGesture())
-        }
+        .background { BrandPalette.windowBackground.opacity(0.84).gesture(WindowDragGesture()) }
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .onChange(of: model.inputMonitoringStatus) {
-            controls.feedback = ""
-            if controls.focus != nil { controls.focus = .primary }
-        }
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(text).font(.system(size: 23, weight: .bold, design: .rounded))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 17))
+            .overlay(RoundedRectangle(cornerRadius: 17).stroke(.primary.opacity(0.09)))
+    }
+
+    private func button(_ action: GuideAction, _ text: String, prominent: Bool = false) -> some View {
+        Button { controls.perform(action) } label: {
+            Text(text).fontWeight(.medium)
+                .frame(maxWidth: prominent ? .infinity : nil, minHeight: prominent ? 40 : 21)
+                .foregroundStyle(prominent ? BrandPalette.primaryButtonForeground : Color.primary)
+                .background(prominent ? BrandPalette.primaryButtonBackground : Color.clear, in: Capsule())
+                .contentShape(Rectangle())
+        }.overlay(ring(action))
     }
 
     private func ring(_ action: GuideAction) -> some View {
         Capsule().stroke(Color.accentColor, lineWidth: 3)
-            .padding(-5).opacity(controls.focus == action ? 1 : 0)
+            .padding(-4).opacity(controls.focus == action ? 1 : 0)
             .allowsHitTesting(false)
     }
 
-    private var permissionCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("入力監視", systemImage: "keyboard").font(.headline)
-                Spacer()
-                Label(ready ? "許可済み" : model.inputMonitoringStatus == .unknown ? "未確認" : "未許可",
-                      systemImage: ready ? "checkmark.circle.fill" : "circle.dashed")
-                    .font(.system(size: 12, weight: .medium))
+    @ViewBuilder private var permission: some View {
+        title("押したキーが画面で光ります")
+        TimelineView(.animation(minimumInterval: 0.75, paused: reduceMotion)) { context in
+            let active = reduceMotion ? 1 : Int(context.date.timeIntervalSinceReferenceDate / 0.75) % 3
+            HStack(spacing: 6) {
+                Text("見本").font(.caption).foregroundStyle(.secondary).padding(.trailing, 6)
+                ForEach(0..<3) { index in
+                    Text(["⇧ Shift", "A", "S"][index]).font(.headline)
+                        .frame(width: index == 0 ? 78 : 42, height: 38)
+                        .foregroundStyle(index == active ? BrandPalette.primaryButtonForeground : Color.primary)
+                        .background(index == active ? BrandPalette.primaryButtonBackground : Color.primary.opacity(0.08),
+                                    in: RoundedRectangle(cornerRadius: 10))
+                }
             }
-            if ready {
-                BrandGradientRule()
-                Text("打鍵に合わせてキーボードが表示されます。")
-                Text("反応しない場合は、入力監視を再開始するか、KeyLens を再起動してください。")
-            } else {
-                Text("他のアプリで押したキーも表示するために必要です。")
-                Label(unknown ? "下のボタンで許可を求め、システム設定を開きます。" : "システム設定の「入力監視」で KeyLens をオンにします。", systemImage: "1.circle.fill")
-                Label("再起動を求められたら、KeyLens を開き直します。", systemImage: "2.circle")
-            }
-            Text(controls.feedback.isEmpty ? (ready ? "設定はメニューバーの KeyLens から変更できます。" : "一覧にない場合は「＋」で起動中の KeyLens.app を追加してください。") : controls.feedback)
-                .font(.system(size: 11)).foregroundStyle(.secondary)
+        }.accessibilityHidden(true)
+        card {
+            Text("入力監視 · " + (unknown ? "未確認" : "未許可")).font(.headline)
+            Text("他のアプリで押したキーを表示するには、入力監視の許可が必要です。")
+            Text(unknown ? "許可を求める画面でシステム設定を開き、KeyLens をオンにします。" :
+                    "「入力監視」で KeyLens をオンにします。一覧にない場合は「＋」で起動中の KeyLens.app を追加してください。")
+            Text(controls.feedback.isEmpty ? "再起動を求められたら、KeyLens を開き直してください。" : controls.feedback)
+                .font(.caption).foregroundStyle(.secondary)
         }
-        .font(.system(size: 13))
-        .padding(.horizontal, 18)
-        .frame(maxWidth: .infinity, minHeight: 158, alignment: .leading)
-        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(.primary.opacity(0.09)))
+        .fixedSize(horizontal: false, vertical: true)
+        Text("入力内容をディスクに保存したり、外部に送信したりしません。\n画面共有中は、押したキーが相手に見える場合があります。")
+            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+        button(.primary, unknown ? "入力監視の許可を求める" : "システム設定を開く", prominent: true)
+        HStack(spacing: 26) {
+            button(.refresh, "許可を再確認")
+            button(.alternative, unknown ? "システム設定を開く" : "このアプリを Finder で表示")
+        }
     }
 
-    private func keycap(_ glyph: String, angle: Double) -> some View {
-        Text(glyph).font(.system(size: 22, weight: .medium)).foregroundStyle(.secondary)
-            .frame(width: 44, height: 44)
-            .background(.background.opacity(0.75), in: RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11).stroke(.primary.opacity(0.12)))
-            .shadow(color: .black.opacity(0.10), radius: 2, y: 3)
-            .rotationEffect(.degrees(angle))
+    @ViewBuilder private var test: some View {
+        Label("入力監視は許可済みです", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+        title(controls.received ? "Shift を検出しました" : "Shift を押し続けてください")
+        card {
+            Text(model.positionStore.hasStoredPosition ? "画面上のキーボードを確認してください。" : "画面下部のキーボードを確認してください。")
+            Text("押している間に ⇧ Shift が光りますか？").font(.headline)
+            Text("表示中の配列 · \(model.activeLayoutDisplayName)").foregroundStyle(.secondary)
+        }
+        if controls.received {
+            button(.primary, "光りました", prominent: true)
+        } else {
+            Label(controls.restarted ? "監視を再開始しました。もう一度 Shift を押してください。" : "Shift の入力を待っています", systemImage: "keyboard")
+                .frame(height: 40)
+        }
+        HStack(spacing: 28) {
+            button(.help, "表示されません")
+            button(.later, "確認をスキップ")
+        }
+    }
+
+    @ViewBuilder private var recovery: some View {
+        title(controls.received ? "Shift は届いています" : "まだ Shift が届いていません")
+        if controls.received {
+            if controls.needsCornix {
+                Text("Cornix LP の接続を確認してください。")
+                button(.reconnect, "Vial に再接続して試す", prominent: true)
+            } else {
+                Text("キーボードの位置を戻して、もう一度 Shift を押してください。")
+            }
+            button(.reset, "画面下部中央に戻して試す", prominent: !controls.needsCornix)
+        } else {
+            card {
+                Text(controls.restarted ? "再開始しても届かない場合は、メニューの「状態と診断」を確認し、KeyLens を再起動してください。" :
+                        "入力監視を再開始して、もう一度 Shift を押してください。")
+            }
+            button(.restart, "入力監視を再開始", prominent: true)
+        }
+        HStack(spacing: 28) {
+            button(.retry, "確認に戻る")
+            button(.later, "確認をスキップ")
+        }
+    }
+
+    private func option(_ action: GuideAction, _ label: String, _ value: String) -> some View {
+        Button { controls.perform(action) } label: {
+            HStack {
+                Text(label).fontWeight(.medium)
+                Spacer()
+                Text(value)
+                Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.secondary)
+            }.padding(6).contentShape(Rectangle())
+        }.overlay(ring(action)).accessibilityHint("押すと次の候補に切り替わります")
+    }
+
+    @ViewBuilder private var options: some View {
+        title("キーボードの表示を選ぶ")
+        Text("各項目を押すと、次の候補に切り替わります。変更はすぐに保存されます。")
+            .font(.callout).foregroundStyle(.secondary)
+        card {
+            option(.layout, "配列", model.layoutSelection.displayName)
+            Divider()
+            option(.position, "表示位置", controls.position.rawValue)
+            Divider()
+            option(.theme, "テーマ", model.overlayTheme.rawValue)
+        }
+        button(.primary, "次へ", prominent: true)
+        button(.back, "Shift をもう一度試す")
+    }
+
+    @ViewBuilder private var menu: some View {
+        Image(nsImage: BrandAssets.menuBarImage()).resizable().frame(width: 42, height: 42)
+        title("次はメニューバーから")
+        card {
+            Text("画面上部のこのアイコンをクリックしてください。")
+            Text("「設定…」で配列や表示位置を調整できます。")
+            Text("「表示を試す…」で Shift の確認やテーマの変更ができます。")
+        }
+        button(.finish, "KeyLens を使い始める", prominent: true)
+        button(.back, "表示の選択に戻る")
     }
 }
 
@@ -212,7 +219,7 @@ final class PermissionPanel: NSPanel {
     static func make(controls: GuideControls) -> PermissionPanel {
         let panel = PermissionPanel(contentRect: NSRect(origin: .zero, size: PermissionGuideView.size),
                                     styleMask: .borderless, backing: .buffered, defer: false)
-        panel.title = "KeyLens の権限"
+        panel.title = "KeyLens の初回設定と表示確認"
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -278,9 +285,17 @@ public final class PermissionGuideWindowController: NSWindowController {
     func show(model: AppModel, action: LaunchAction?) {
         model.checkGuidePermission()
         if window == nil {
-            let controls = GuideControls(model: model) { [weak self] in self?.close() }
+            if !model.isPermissionGranted { model.defaults.set(true, forKey: GuideLaunch.pending) }
+            let controls = GuideControls(model: model) { [weak self, weak model] in
+                model?.defaults.set(false, forKey: GuideLaunch.pending)
+                self?.close()
+            }
             let panel = PermissionPanel.make(controls: controls)
             panel.center()
+            // Leave room for the default keyboard below the guide.
+            if !model.positionStore.hasStoredPosition, let bounds = panel.screen?.visibleFrame {
+                panel.setFrameTopLeftPoint(CGPoint(x: panel.frame.minX, y: bounds.maxY - 12))
+            }
             window = panel
         }
         NSApp.activate(ignoringOtherApps: true)
