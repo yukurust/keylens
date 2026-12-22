@@ -16,23 +16,24 @@ public enum BrandPalette {
         NSColor(srgbRed: value, green: value, blue: value, alpha: alpha)
     }
 
-    public static let windowBackground = adaptive(light: gray(1.0), dark: gray(0.055))
+    public static let windowBackground = adaptive(light: gray(0.978), dark: gray(0.097))
     public static let sidebarBackground = adaptive(light: gray(0.965), dark: gray(0.082))
-    public static let cardBackground = adaptive(light: gray(1.0), dark: gray(0.115))
-    public static let cardBorder = adaptive(light: gray(0.89), dark: gray(0.19))
-    public static let separator = adaptive(light: gray(0.89), dark: gray(0.19))
+    static let frameTint = adaptive(light: gray(0.96, 0.24), dark: gray(0.07, 0.60))
+    public static let cardBackground = adaptive(light: gray(1.0), dark: gray(0.108))
+    public static let cardBorder = adaptive(light: gray(0.89), dark: gray(0.178))
+    public static let separator = adaptive(light: gray(0.89), dark: gray(0.178))
     public static let textPrimary = adaptive(light: gray(0.045), dark: gray(0.965))
     public static let textSecondary = adaptive(light: gray(0.42), dark: gray(0.65))
-    public static let textTertiary = adaptive(light: gray(0.58), dark: gray(0.45))
+    public static let textTertiary = adaptive(light: gray(0.42), dark: gray(0.62))
     public static let controlBackground = adaptive(light: gray(0.955), dark: gray(0.16))
     public static let controlBorder = adaptive(light: gray(0.86), dark: gray(0.25))
-    public static let selectionBackground = adaptive(light: gray(0.065), dark: gray(0.965))
-    public static let selectionForeground = adaptive(light: gray(1.0), dark: gray(0.055))
-    public static let primaryButtonBackground = selectionBackground
-    public static let primaryButtonForeground = selectionForeground
+    public static let selectionBackground = adaptive(light: gray(0.0, 0.09), dark: gray(1, 0.075))
+    public static let selectionForeground = textPrimary
+    public static let primaryButtonBackground = adaptive(light: gray(0.09), dark: gray(0.92))
+    public static let primaryButtonForeground = adaptive(light: gray(1), dark: gray(0.07))
     public static let secondaryButtonBackground = adaptive(light: gray(0.95), dark: gray(0.17))
     public static let secondaryButtonForeground = textPrimary
-    public static let toggleTint = adaptive(light: gray(0.065), dark: gray(0.55))
+    public static let toggleTint = adaptive(light: gray(0.065), dark: gray(0.46))
     public static let subtleFill = adaptive(light: gray(0.045, 0.045), dark: gray(1.0, 0.07))
     public static let codeBackground = adaptive(light: gray(0.955), dark: gray(0.09))
     public static let scrim = adaptive(light: gray(0.0, 0.05), dark: gray(1.0, 0.06))
@@ -87,9 +88,8 @@ public struct BrandCardModifier: ViewModifier {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(BrandPalette.cardBorder, lineWidth: 1)
+                    .strokeBorder(BrandPalette.cardBorder, lineWidth: 0.75)
             )
-            .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 2)
     }
 }
 
@@ -132,7 +132,7 @@ public struct BrandSecondaryButtonStyle: ButtonStyle {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(BrandPalette.controlBorder, lineWidth: 1)
+                    .strokeBorder(BrandPalette.controlBorder, lineWidth: 0.75)
             )
             .opacity(configuration.isPressed ? 0.9 : 1)
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

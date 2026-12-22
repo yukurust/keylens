@@ -104,8 +104,8 @@ public struct PermissionGuideView: View {
                 }
                 .font(.system(size: 14, weight: .semibold))
                 .frame(maxWidth: .infinity, minHeight: 42)
-                .foregroundStyle(BrandPalette.selectionForeground)
-                .background(BrandPalette.selectionBackground, in: Capsule())
+                .foregroundStyle(BrandPalette.primaryButtonForeground)
+                .background(BrandPalette.primaryButtonBackground, in: Capsule())
                 .contentShape(Capsule())
             }
             .overlay(ring(.primary))
