@@ -6,6 +6,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case general
     case appearance
     case integrations
+    case privacy
     case about
 
     public var id: String { rawValue }
@@ -15,6 +16,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .general: return "一般"
         case .appearance: return "表示"
         case .integrations: return "入力・連携"
+        case .privacy: return "プライバシー"
         case .about: return "このアプリについて"
         }
     }
@@ -24,6 +26,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .general: return "gearshape"
         case .appearance: return "rectangle.on.rectangle"
         case .integrations: return "keyboard"
+        case .privacy: return "hand.raised"
         case .about: return "info.circle"
         }
     }
@@ -61,6 +64,7 @@ public struct SettingsView: View {
             case .general: "権限 入力監視 キーボード レイアウト クイック設定"
             case .appearance: "位置 フェードアウト 手動レイヤー ハイライト"
             case .integrations: "Vial Raw HID Karabiner JSON 診断"
+            case .privacy: "一時停止 ショートカット セキュア入力 除外 修飾キー"
             case .about: "KeyLens バージョン 特徴 プライバシー ライセンス"
             }
             return query.isEmpty || (tab.title + " " + topics).localizedStandardContains(query)
@@ -218,6 +222,8 @@ public struct SettingsView: View {
                         appearancePane
                     case .integrations:
                         integrationsPane
+                    case .privacy:
+                        PrivacyPane(model: model)
                     case .about:
                         aboutPane
                     }
@@ -236,6 +242,7 @@ public struct SettingsView: View {
         case .general: return "入力監視の権限と、表示するキーボードレイアウトを設定します。"
         case .appearance: return "Liquid Glass オーバーレイの表示位置・フェード・レイヤーを調整します。"
         case .integrations: return "既定では入力監視のみで動作します。Vial・Karabiner・カスタム JSON は任意のオプションです。"
+        case .privacy: return "画面を共有すると、押したキーが相手に見える場合があります。"
         case .about: return "KeyLens について"
         }
     }

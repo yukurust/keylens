@@ -168,6 +168,7 @@ struct KeyCapView: View {
 
 /// SwiftUI view hosted in the borderless transparent panel.
 public struct KeyboardOverlayView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var model: AppModel
 
     public init(model: AppModel) {
@@ -182,7 +183,7 @@ public struct KeyboardOverlayView: View {
             model.presentations.map { ($0.keyID, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let isVisible = model.isOverlayShown || model.positionAdjustmentEnabled
+        let isVisible = !model.isInputSuppressed && (model.isOverlayShown || model.positionAdjustmentEnabled)
         let spacing = geometry.glassContainerSpacing
 
         GlassEffectContainer(spacing: spacing) {
@@ -210,6 +211,12 @@ public struct KeyboardOverlayView: View {
         .blur(radius: isVisible ? 0 : 4)
         .animation(.easeOut(duration: 0.24), value: isVisible)
         .animation(.easeOut(duration: 0.2), value: model.activeLayoutID)
+        .transaction { transaction in
+            if reduceMotion || model.isInputSuppressed {
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+        }
         .allowsHitTesting(model.positionAdjustmentEnabled)
     }
 }

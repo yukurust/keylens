@@ -472,7 +472,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
         XCTAssertEqual(model.keyPresentation(for: "a")?.isPressed, true)
         XCTAssertTrue(model.keyboardSourceStatusText.contains("Magic Keyboard"))
-        XCTAssertTrue(model.lastKeyboardInputDiagnosticsText.contains("Magic Keyboard"))
+        XCTAssertEqual(model.lastKeyboardInputDiagnosticsText, "入力を検出しました")
         monitor.onEvent?(keyEvent(usage: 0x04, isDown: false, device: Self.virtualKeyboard))
 
         // Cornix LP typing: BTLEServer increments the Cornix keyboard report
@@ -483,8 +483,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "Q")
         XCTAssertEqual(model.keyPresentation(for: "L01")?.isPressed, true)
         XCTAssertTrue(model.keyboardSourceStatusText.contains("Cornix LP"))
-        XCTAssertTrue(model.lastKeyboardInputDiagnosticsText.contains("Cornix LP"))
-        XCTAssertTrue(model.lastKeyboardInputDiagnosticsText.contains("Q"))
+        XCTAssertEqual(model.lastKeyboardInputDiagnosticsText, "入力を検出しました")
         XCTAssertTrue(model.cornixReportDiagnosticsText.contains("102"))
 
         counter.sampleValue = CornixReportCounterSample(serviceID: 7, reportCount: 103)

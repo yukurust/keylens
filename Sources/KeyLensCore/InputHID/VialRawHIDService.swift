@@ -50,6 +50,16 @@ public final class VialRawHIDService {
     public private(set) var isMonitoring = false
     public private(set) var isDeviceConnected = false
     public private(set) var isPollingActive = false
+    private var awaitingRelease = false
+
+    func discardPrivateMatrix() {
+        setPollingActive(false)
+        lastMatrix = []
+        lastMatrixUpdateAt = nil
+        awaitingRelease = true
+        notifyDiagnostics()
+    }
+
     public private(set) var lastMatrix: Set<MatrixPosition> = []
     public private(set) var statusText = "Raw HID 未監視"
 
@@ -596,7 +606,10 @@ public final class VialRawHIDService {
                             rows: self.rows,
                             cols: self.cols
                         )
-                        if pressed != self.lastMatrix {
+                        // A matrix is a snapshot, not a down edge. Never replay
+                        // keys held across a privacy boundary or reconnect.
+                        if self.awaitingRelease && pressed.isEmpty { self.awaitingRelease = false }
+                        if !self.awaitingRelease && pressed != self.lastMatrix {
                             self.lastMatrix = pressed
                             self.matrixUpdateCount += 1
                             self.lastMatrixUpdateAt = Date()

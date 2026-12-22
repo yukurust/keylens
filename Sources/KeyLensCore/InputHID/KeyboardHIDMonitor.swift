@@ -309,7 +309,10 @@ public final class IOKitKeyboardMonitor: KeyboardInputMonitoring {
         onStatusChange?(diagnostics.summary)
     }
 
+    var acceptsInput: (() -> Bool)?
+
     fileprivate func handleInputValue(_ value: IOHIDValue) {
+        guard acceptsInput?() != false else { return }
         diagnostics.valueCallbackCount += 1
         let element = IOHIDValueGetElement(value)
         let usagePage = IOHIDElementGetUsagePage(element)

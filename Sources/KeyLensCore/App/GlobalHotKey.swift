@@ -5,11 +5,13 @@ public enum HotKeyAction: String, CaseIterable, Equatable, Sendable {
     case toggleCornixHIDMonitoring
     case previousLayer
     case nextLayer
+    case togglePause
 
     public var title: String {
         switch self {
         case .toggleCornixHIDMonitoring: return "Cornix HID 監視の ON/OFF"
         case .previousLayer: return "前のレイヤー"
+        case .togglePause: return "打鍵表示の一時停止・再開"
         case .nextLayer: return "次のレイヤー"
         }
     }
@@ -50,7 +52,8 @@ public enum HotKeyCatalog {
             keyCode: UInt32(kVK_ANSI_Period),
             modifiers: UInt32(controlKey | optionKey | cmdKey),
             displayString: "⌃⌥⌘."
-        )
+        ),
+        PauseShortcut.p.spec
     ]
 
     public static func spec(forAction action: HotKeyAction) -> HotKeySpec? {
@@ -71,23 +74,23 @@ public final class GlobalHotKeyManager {
     public private(set) var registrationStatus: String = "未登録"
     public private(set) var registeredActions: [HotKeyAction] = []
 
+    private var pauseKeyHeld = false
     private var handlerRef: EventHandlerRef?
     private var hotKeyRefs: [EventHotKeyRef] = []
     private static let signature: OSType = 0x4B594F56 // 'KYOV'
 
     public init() {}
 
-    public func start() {
+    public func start(pause: HotKeySpec? = nil) {
         guard handlerRef == nil else { return }
-        var eventType = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
+        var eventTypes = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+        }
         let installStatus = InstallEventHandler(
             GetApplicationEventTarget(),
             keylensHotKeyHandler,
-            1,
-            &eventType,
+            eventTypes.count,
+            &eventTypes,
             Unmanaged.passUnretained(self).toOpaque(),
             &handlerRef
         )
@@ -96,7 +99,8 @@ public final class GlobalHotKeyManager {
             return
         }
         var failures = 0
-        for (index, spec) in HotKeyCatalog.specs.enumerated() {
+        for (index, original) in HotKeyCatalog.specs.enumerated() {
+            let spec = original.action == .togglePause ? (pause ?? original) : original
             var ref: EventHotKeyRef?
             let hotKeyID = EventHotKeyID(signature: GlobalHotKeyManager.signature, id: UInt32(index + 1))
             let status = RegisterEventHotKey(
@@ -125,6 +129,7 @@ public final class GlobalHotKeyManager {
         for ref in hotKeyRefs {
             UnregisterEventHotKey(ref)
         }
+        pauseKeyHeld = false
         hotKeyRefs.removeAll()
         registeredActions.removeAll()
         if let handlerRef {
@@ -134,9 +139,13 @@ public final class GlobalHotKeyManager {
         registrationStatus = "未登録"
     }
 
-    fileprivate func dispatch(hotKeyID: UInt32) {
+    func dispatch(hotKeyID: UInt32, pressed: Bool) {
         guard let action = HotKeyCatalog.action(forHotKeyID: hotKeyID) else { return }
-        onAction?(action)
+        if action == .togglePause {
+            if pauseKeyHeld == pressed { return }
+            pauseKeyHeld = pressed
+        }
+        if pressed { onAction?(action) }
     }
 }
 
@@ -159,8 +168,9 @@ private func keylensHotKeyHandler(
     guard status == noErr else { return status }
     let manager = Unmanaged<GlobalHotKeyManager>.fromOpaque(userData).takeUnretainedValue()
     let id = hotKeyID.id
-    Task { @MainActor in
-        manager.dispatch(hotKeyID: id)
+    let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+    MainActor.assumeIsolated {
+        manager.dispatch(hotKeyID: id, pressed: pressed)
     }
     return noErr
 }
