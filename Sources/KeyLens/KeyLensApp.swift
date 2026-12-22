@@ -1,23 +1,21 @@
 import AppKit
 import KeyLensCore
-import SwiftUI
 
 @main
-struct KeyLensApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var model: AppModel
+@MainActor
+enum KeyLensApplication {
+    // NSApplication.delegate is weak; keep the delegate alive for the whole run.
+    private static var delegate: AppDelegate?
 
-    init() {
-        _model = StateObject(wrappedValue: AppEnvironment.model)
-    }
-
-    var body: some Scene {
-        MenuBarExtra {
-            MenuBarView(model: model)
-        } label: {
-            Image(nsImage: BrandAssets.menuBarImage())
-                .accessibilityLabel("KeyLens")
-        }
-        .menuBarExtraStyle(.menu)
+    static func main() {
+        let application = NSApplication.shared
+        // The bundle is a regular app (LSUIElement=false) for LaunchServices,
+        // Spotlight, and Raycast. Hide the Dock icon before the run loop starts
+        // and let AppDelegate own an explicit NSStatusItem for the menu bar.
+        application.setActivationPolicy(.accessory)
+        let appDelegate = AppDelegate()
+        delegate = appDelegate
+        application.delegate = appDelegate
+        application.run()
     }
 }

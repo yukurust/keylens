@@ -422,6 +422,10 @@ final class BrandingRenderTests: XCTestCase {
         var environment = ProcessInfo.processInfo.environment
         environment["KEYLENS_PREVIEW"] = "standard"
         environment["KEYLENS_DISABLE_PERMISSION_ALERT"] = "1"
+        let diagnosticsURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KeyLensStatusItem-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: diagnosticsURL) }
+        environment["KEYLENS_STATUS_ITEM_DIAGNOSTICS"] = diagnosticsURL.path
         process.environment = environment
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -440,6 +444,22 @@ final class BrandingRenderTests: XCTestCase {
             .accessory,
             "built KeyLens.app must run as a menu bar accessory without a Dock icon"
         )
+        let diagnosticsData = try Data(contentsOf: diagnosticsURL)
+        let diagnostics = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: diagnosticsData) as? [String: Any]
+        )
+        XCTAssertEqual(diagnostics["hasStatusItem"] as? Bool, true)
+        XCTAssertEqual(diagnostics["isVisible"] as? Bool, true)
+        XCTAssertEqual(diagnostics["hasButton"] as? Bool, true)
+        XCTAssertEqual(diagnostics["hasImage"] as? Bool, true)
+        XCTAssertEqual(diagnostics["isTemplate"] as? Bool, true)
+        XCTAssertEqual(diagnostics["imageWidth"] as? Double, 18)
+        XCTAssertEqual(diagnostics["imageHeight"] as? Double, 18)
+        XCTAssertEqual(diagnostics["buttonWindowAttached"] as? Bool, true)
+        XCTAssertEqual(diagnostics["buttonWindowVisible"] as? Bool, true)
+        let statusTitles = diagnostics["menuTitles"] as? [String] ?? []
+        XCTAssertTrue(statusTitles.contains("設定…"))
+        XCTAssertTrue(statusTitles.contains("終了"))
         process.terminate()
         process.waitUntilExit()
         XCTAssertFalse(process.isRunning)
