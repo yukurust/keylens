@@ -269,6 +269,9 @@ final class AppModelTests: XCTestCase {
 
         // Holding LT(1, KC_SPC) at [7,5] switches the whole overlay to layer 1.
         model.handleRawMatrixUpdate([MatrixPosition(row: 7, col: 5)])
+        XCTAssertEqual(model.layerStatus.index, 0)
+        let activated = await waitUntil { model.layerStatus.index == 1 }
+        XCTAssertTrue(activated)
         XCTAssertEqual(model.layerStatus.index, 1)
         XCTAssertEqual(model.layerStatus.source, .rawHID)
         XCTAssertEqual(model.keyPresentation(for: "R10")?.mainLabel, "←")
@@ -282,6 +285,58 @@ final class AppModelTests: XCTestCase {
         model.handleRawMatrixUpdate([])
         XCTAssertEqual(model.layerStatus.index, 0)
         XCTAssertEqual(model.keyPresentation(for: "R10")?.mainLabel, "K")
+    }
+
+    func testCornixTapChordDisconnectAndManualFallback() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let scheduler = ManualFadeScheduler()
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: scheduler,
+                              transport: transport, vialEnabled: true)
+        defer { model.stop() }
+        model.layoutSelection = .cornixLP42
+        model.start()
+        transport.handler = { _ in .failure(.malformedResponse) }
+        transport.simulateConnect(.cornixLP)
+        model.selectManualLayer(2)
+        model.cornixStyles[2] = CornixStyle(name: "数字", accent: .blue)
+        XCTAssertEqual(CornixStyle.load(defaults)[2], model.cornixStyles[2])
+        XCTAssertEqual(model.layerStatus.index, 0)
+        let space = MatrixPosition(row: 7, col: 5)
+        let enter = MatrixPosition(row: 7, col: 3)
+        model.handleRawMatrixUpdate([space])
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isLayerTap, true)
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isLayerActiveSource, false)
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isPressed, true)
+        model.handleRawMatrixUpdate([])
+        scheduler.fireAll()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertFalse(model.isOverlayShown)
+        XCTAssertEqual(model.layerStatus.index, 0)
+        model.handleRawMatrixUpdate([space])
+        model.handleRawMatrixUpdate([space, enter])
+        XCTAssertTrue(model.isOverlayShown)
+        XCTAssertEqual(model.layerStatus.index, 2)
+        XCTAssertEqual(model.layerStatus.name, "数字")
+        model.handleRawMatrixUpdate([enter])
+        XCTAssertEqual(model.layerStatus.index, 2)
+        model.handleRawMatrixUpdate([])
+        XCTAssertTrue(model.cornixChanges.ids.isEmpty)
+        model.handleRawMatrixUpdate([space])
+        transport.simulateDisconnect()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(model.layerStatus.source, .manual)
+        XCTAssertEqual(model.layerStatus.index, 2)
+        XCTAssertFalse(model.presentations.contains(where: \.isLayerActiveSource))
+        monitor.onEvent?(keyEvent(usage: 0x68, isDown: true))
+        XCTAssertEqual(model.layerStatus.index, 1)
+        monitor.onEvent?(keyEvent(usage: 0x68, isDown: false))
+        XCTAssertEqual(model.layerStatus.index, 2)
+        model.layoutSelection = .standardUS
+        model.layoutSelection = .cornixLP42
+        XCTAssertEqual(model.manualLayerIndex, 2)
     }
 
     // MARK: - Vial keymap loading
@@ -881,12 +936,18 @@ extension AppModelTests {
         XCTAssertEqual(model.keyPresentation(for: "RT0")?.sublabel, "L1")
         XCTAssertEqual(model.keyPresentation(for: "RT0")?.mainLabel, "Space")
 
+        XCTAssertTrue(model.cornixChanges.ids.contains("L01"))
+        XCTAssertFalse(model.cornixChanges.ids.contains("RT0"))
+        XCTAssertFalse(model.cornixChanges.ids.contains("L00"))
+
         // Multiple held layer keys: QMK resolves the highest active layer.
         matrixPositions = [lt1, lt2]
         let layer2 = await waitUntil(timeout: 1.5) {
             model.layerStatus.index == 2
                 && model.keyPresentation(for: "R10")?.mainLabel == "↑"
         }
+        XCTAssertFalse(model.cornixChanges.ids.contains("L00"))
+        XCTAssertTrue(model.cornixChanges.ids.contains("R10"))
         XCTAssertTrue(layer2, "simultaneous LT(1) + LT(2) must show layer 2")
         XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "!")
         XCTAssertEqual(model.keyPresentation(for: "RT2")?.isLayerActiveSource, true)

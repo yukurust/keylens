@@ -7,6 +7,7 @@ public struct KeyPresentation: Equatable, Sendable {
     public let sublabel: String?
     public let isPressed: Bool
     public let isLayerActiveSource: Bool
+    public let isLayerTap: Bool
     public let isDisabled: Bool
     /// Extra information useful for accessibility and tests.
     public let layerTarget: Int?
@@ -17,6 +18,7 @@ public struct KeyPresentation: Equatable, Sendable {
         sublabel: String? = nil,
         isPressed: Bool = false,
         isLayerActiveSource: Bool = false,
+        isLayerTap: Bool = false,
         isDisabled: Bool = false,
         layerTarget: Int? = nil
     ) {
@@ -25,6 +27,7 @@ public struct KeyPresentation: Equatable, Sendable {
         self.sublabel = sublabel
         self.isPressed = isPressed
         self.isLayerActiveSource = isLayerActiveSource
+        self.isLayerTap = isLayerTap
         self.isDisabled = isDisabled
         self.layerTarget = layerTarget
     }

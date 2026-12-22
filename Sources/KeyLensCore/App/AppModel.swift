@@ -131,6 +131,15 @@ public final class AppModel: ObservableObject {
     private var karabinerConfig: KarabinerConfig = .empty
     private var karabinerResolver = KarabinerResolver(config: .empty)
     private var karabinerState = KarabinerState()
+    private let tapDelay = CornixTapDelay()
+    private(set) var cornixChanges = CornixChanges()
+    @Published var cornixStyles: [Int: CornixStyle] {
+        didSet {
+            defaults.set(try? JSONEncoder().encode(cornixStyles), forKey: CornixStyle.key)
+            refreshPresentation()
+        }
+    }
+
     private var cornixLayerState: CornixLayerState
     @Published private(set) var hasReceivedKeyboardInput = false
     private var hasStarted = false
@@ -168,6 +177,7 @@ public final class AppModel: ObservableObject {
     ) {
         let store = SettingsStore(defaults: defaults)
         self.defaults = defaults
+        self.cornixStyles = CornixStyle.load(defaults)
         self.settings = store
         self.isPreviewMode = previewMode
         self.karabinerFileURL = karabinerFileURL
@@ -382,6 +392,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func stop() {
+        tapDelay.cancel()
         hasStarted = false
         cancelSourceProbe()
         karabinerWatcher?.stop()
@@ -459,7 +470,7 @@ public final class AppModel: ObservableObject {
     public var layerNames: [String] {
         if activeLayoutID == .cornixLP42 {
             let keymap = currentCornixKeymap()
-            return (0..<keymap.layerCount).map { keymap.layerName(at: $0) }
+            return (0..<keymap.layerCount).map { cornixStyles[$0, default: .init()].title(keymap.layerName(at: $0)) }
         }
         let resolver = GenericLayoutResolver(preset: currentPreset)
         return (0..<resolver.layerCount).map { resolver.layerName(at: $0) }
@@ -479,7 +490,7 @@ public final class AppModel: ObservableObject {
 
     public var currentLayerDisplayText: String {
         if layerStatus.index == 0 && layerStatus.source == .base {
-            return "Base"
+            return layerStatus.name
         }
         return "L\(layerStatus.index) \(layerStatus.name)（\(layerStatus.displayText)）"
     }
@@ -898,7 +909,11 @@ public final class AppModel: ObservableObject {
         } else if !positions.isEmpty {
             cancelSourceProbe()
         }
-        let previous = cornixLayerState.rawHeldPositions
+        var previous = cornixLayerState.rawHeldPositions
+        if let pending = tapDelay.pending {
+            previous.insert(pending)
+            if positions != [pending] { tapDelay.cancel() }
+        }
         let newlyPressed = positions.subtracting(previous)
         let released = previous.subtracting(positions)
 
@@ -908,6 +923,14 @@ public final class AppModel: ObservableObject {
         if !newlyPressed.isEmpty || !released.isEmpty {
             let resolver = VialLayerResolver(keymap: currentCornixKeymap())
             let currentLayer = cornixLayerState.effectiveLayer(resolver: resolver).index
+            if previous.isEmpty, positions.count == 1, let key = positions.first,
+               QMKKeycodeInterpreter.parse(resolver.keycode(at: key, layer: currentLayer)).isLayerTap {
+                tapDelay.begin(key) { [weak self] in
+                    guard let self, self.activeLayoutID == .cornixLP42 else { return }
+                    self.cornixLayerState.updateRawMatrix([key])
+                    self.refreshPresentation()
+                }
+            }
             let sortedPressed = newlyPressed.sorted {
                 $0.row != $1.row ? $0.row < $1.row : $0.col < $1.col
             }
@@ -938,7 +961,7 @@ public final class AppModel: ObservableObject {
             }
         }
 
-        cornixLayerState.updateRawMatrix(positions)
+        cornixLayerState.updateRawMatrix(tapDelay.pending == nil ? positions : [])
 
         // Feed Karabiner with Vial-resolved output keys for keys pressed/released.
         if karabinerIntegrationEnabled, !isPreviewMode {
@@ -979,6 +1002,7 @@ public final class AppModel: ObservableObject {
     }
 
     private func releaseRawFadeTokens() {
+        tapDelay.cancel()
         for token in rawFadeTokens {
             fadeController.keyUp(keyID: token)
         }
@@ -1126,7 +1150,11 @@ public final class AppModel: ObservableObject {
         }
         layerCount = max(1, count)
         cornixLayerState.setLayerCount(layerCount)
-        let clamped = max(0, min(manualLayerIndex, max(0, layerCount - 1)))
+        // Auto-detection can temporarily switch to a single-layer keyboard.
+        let saved = activeLayoutID == .cornixLP42
+            ? defaults.object(forKey: "cornix.manualLayer") as? Int ?? manualLayerIndex
+            : manualLayerIndex
+        let clamped = max(0, min(saved, max(0, layerCount - 1)))
         manualLayerIndex = clamped
         settings.manualLayerIndex = clamped
         cornixLayerState.selectManualLayer(clamped)
@@ -1185,6 +1213,7 @@ public final class AppModel: ObservableObject {
                   self.activeLayoutID == .cornixLP42,
                   self.vialRawHIDEnabled,
                   self.rawHIDConnected,
+                  self.tapDelay.pending == nil,
                   self.cornixLayerState.rawHeldPositions.isEmpty,
                   self.rawHIDService.lastMatrix.isEmpty else { return }
             self.switchActiveLayout(to: .magicKeyboardJIS, preserveHeldInput: true)
@@ -1214,7 +1243,8 @@ public final class AppModel: ObservableObject {
             let keymap = currentCornixKeymap()
             let resolver = VialLayerResolver(keymap: keymap)
             let status = cornixLayerState.effectiveLayer(resolver: resolver)
-            newLayerStatus = status
+            let style = cornixStyles[status.index, default: .init()]
+            newLayerStatus = LayerStatus(index: status.index, name: style.title(status.name), source: status.source)
 
             let rawHoldSources = cornixLayerState.layerHoldSourcePositions(
                 resolver: resolver,
@@ -1225,7 +1255,7 @@ public final class AppModel: ObservableObject {
             var pressedIDs = Set<String>()
             if rawModeActive {
                 for key in preset.keys {
-                    if let matrix = key.matrix, cornixLayerState.rawHeldPositions.contains(matrix) {
+                    if let matrix = key.matrix, cornixLayerState.rawHeldPositions.contains(matrix) || tapDelay.pending == matrix {
                         pressedIDs.insert(key.id)
                     }
                 }
@@ -1263,7 +1293,7 @@ public final class AppModel: ObservableObject {
                 var sublabel = qmk.sublabel
                 var layerTarget = qmk.layerTarget
                 var disabled = qmk.isDisabled || qmk.isTransparent
-                var isLayerSource = isRawHoldSource || (isPressed && qmk.isHoldLayer && qmk.layerTarget != nil)
+                var isLayerSource = isRawHoldSource
 
                 if qmk.isHoldLayer {
                     // Layer keys display the tap key (or MO) plus the layer badge.
@@ -1298,6 +1328,7 @@ public final class AppModel: ObservableObject {
                     sublabel: sublabel,
                     isPressed: isPressed,
                     isLayerActiveSource: isLayerSource,
+                    isLayerTap: qmk.isHoldLayer && QMKKeycodeInterpreter.parse(rawCode).isLayerTap,
                     isDisabled: disabled,
                     layerTarget: layerTarget
                 ))
@@ -1388,6 +1419,11 @@ public final class AppModel: ObservableObject {
             }
         }
 
+        if activeLayoutID == .cornixLP42 {
+            cornixChanges.update(layer: newLayerStatus.index, before: presentations, after: newPresentations)
+        } else {
+            cornixChanges = CornixChanges()
+        }
         presentations = newPresentations
         layerStatus = newLayerStatus
         let visible = fadeController.isOverlayVisible || positionAdjustmentEnabled
@@ -1411,6 +1447,9 @@ public final class AppModel: ObservableObject {
 
     public func selectManualLayer(_ index: Int) {
         let clamped = max(0, min(index, max(0, layerCount - 1)))
+        if activeLayoutID == .cornixLP42, !isPreviewMode {
+            defaults.set(clamped, forKey: "cornix.manualLayer")
+        }
         manualLayerIndex = clamped
         settings.manualLayerIndex = clamped
         cornixLayerState.selectManualLayer(clamped)
