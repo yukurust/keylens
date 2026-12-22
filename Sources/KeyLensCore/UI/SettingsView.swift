@@ -199,33 +199,34 @@ public struct SettingsView: View {
     // MARK: - Content
 
     private var content: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(navigation.tab.title)
-                        .font(BrandTypography.paneTitle)
-                        .foregroundStyle(BrandPalette.textPrimary)
-                    Text(subtitle(for: navigation.tab))
-                        .font(BrandTypography.paneSubtitle)
-                        .foregroundStyle(BrandPalette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+        GeometryReader { geometry in
+            SettingsScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(navigation.tab.title)
+                            .font(BrandTypography.paneTitle)
+                            .foregroundStyle(BrandPalette.textPrimary)
+                        Text(subtitle(for: navigation.tab))
+                            .font(BrandTypography.paneSubtitle)
+                            .foregroundStyle(BrandPalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    switch navigation.tab {
+                    case .general:
+                        generalPane
+                    case .appearance:
+                        appearancePane
+                    case .integrations:
+                        integrationsPane
+                    case .about:
+                        aboutPane
+                    }
                 }
-                switch navigation.tab {
-                case .general:
-                    generalPane
-                case .appearance:
-                    appearancePane
-                case .integrations:
-                    integrationsPane
-                case .about:
-                    aboutPane
-                }
+                .padding(.horizontal, 32)
+                .padding(.top, 34)
+                .padding(.bottom, 30)
+                .frame(width: geometry.size.width, alignment: .leading)
             }
-            .padding(.horizontal, 32)
-            .padding(.top, 34)
-            .padding(.bottom, 30)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(OverlayScrollerConfiguration())
         }
         .id(navigation.tab)
     }
@@ -832,24 +833,48 @@ private struct SettingsBackdrop: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
-/// Configure only the native scroll view containing this document.
-private struct OverlayScrollerConfiguration: NSViewRepresentable {
-    final class Marker: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            configure()
-        }
+/// Own the scroll view so changes to SwiftUI content or the system scroller
+/// preference cannot reinstate a legacy gutter in this panel.
+private struct SettingsScrollView<Content: View>: NSViewRepresentable {
+    @ViewBuilder let content: () -> Content
 
-        func configure() {
-            guard let scrollView = enclosingScrollView else { return }
-            scrollView.scrollerStyle = .overlay
-            scrollView.autohidesScrollers = true
-            scrollView.verticalScroller?.controlSize = .small
+    final class FlippedClipView: NSClipView {
+        override var isFlipped: Bool { true }
+    }
+
+    final class PanelScrollView: NSScrollView {
+        override var scrollerStyle: NSScroller.Style {
+            get { .overlay }
+            set { super.scrollerStyle = .overlay }
         }
     }
 
-    func makeNSView(context: Context) -> Marker { Marker() }
-    func updateNSView(_ nsView: Marker, context: Context) { nsView.configure() }
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = PanelScrollView()
+        scroll.contentView = FlippedClipView()
+        scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
+        scroll.verticalScroller?.controlSize = .small
+
+        let document = NSHostingView(rootView: content())
+        document.sizingOptions = [.intrinsicContentSize]
+        document.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = document
+        let clip = scroll.contentView
+        NSLayoutConstraint.activate([
+            document.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            document.topAnchor.constraint(equalTo: clip.topAnchor),
+            document.widthAnchor.constraint(equalTo: clip.widthAnchor)
+        ])
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        (scroll.documentView as? NSHostingView<Content>)?.rootView = content()
+    }
 }
 
 /// Owns the Amical-inspired settings window. Reuses a single window and routes
