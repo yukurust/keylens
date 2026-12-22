@@ -88,12 +88,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // A visible overlay is not a destination for an explicit reopen.
         let model = AppEnvironment.model
-        if !model.refreshPermissions().isGranted && !model.isPreviewMode {
-            PermissionGuideWindowController.shared.show(model: model)
-            return false
-        }
-        return true
+        ReopenDestination.resolve(for: model).show(model: model)
+        return false
     }
 
     public func applicationWillTerminate(_ notification: Notification) {

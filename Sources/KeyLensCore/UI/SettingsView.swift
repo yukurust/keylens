@@ -911,7 +911,14 @@ public final class SettingsWindowController: NSWindowController {
             newWindow.center()
             self.window = newWindow
         }
+        bringSettingsToFront()
+    }
+
+    func bringSettingsToFront() {
         NSApp.activate(ignoringOtherApps: true)
+        if let window, window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         window?.orderFrontRegardless()
