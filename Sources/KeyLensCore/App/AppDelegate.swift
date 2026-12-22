@@ -26,6 +26,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // applicationWillFinishLaunching (e.g. unbundled `swift run`).
         enforceAccessoryActivationPolicy()
         let model = AppEnvironment.model
+        if !model.isPreviewMode { model.observePrivacy() }
         model.start()
         // Accessory apps may never become active when the user leaves Settings.
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -42,23 +43,33 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             model.configurePreview(layoutID: previewLayout)
         } else {
             let hotKeys = GlobalHotKeyManager()
-            hotKeys.onAction = { action in
+            hotKeys.onAction = { [weak model] action in
+                guard let model else { return }
                 switch action {
                 case .toggleCornixHIDMonitoring:
                     model.cornixHIDMonitoringEnabled.toggle()
+                case .togglePause:
+                    model.isPaused.toggle()
                 case .previousLayer:
                     model.selectPreviousManualLayer()
                 case .nextLayer:
                     model.selectNextManualLayer()
                 }
             }
-            hotKeys.start()
             hotKeyManager = hotKeys
-            let shortcutText = HotKeyCatalog.specs
-                .map { "\($0.displayString)=\($0.action.title)" }
-                .joined(separator: " / ")
-            model.updateHotKeyStatus("\(hotKeys.registrationStatus)（\(shortcutText)）")
-
+            model.registerShortcuts = { [weak model] in
+                guard let model else { return }
+                hotKeys.stop()
+                hotKeys.start(pause: model.pauseShortcut.spec)
+                model.pauseShortcutUnavailable = !hotKeys.registeredActions.contains(.togglePause)
+                let shortcuts = HotKeyCatalog.specs
+                    .map { $0.action == .togglePause ? model.pauseShortcut.spec : $0 }
+                    .filter { hotKeys.registeredActions.contains($0.action) }
+                    .map { "\($0.displayString)=\($0.action.title)" }
+                    .joined(separator: " / ")
+                model.updateHotKeyStatus("\(hotKeys.registrationStatus)（\(shortcuts)）")
+            }
+            model.registerShortcuts?()
         }
 
         if let tab = AppEnvironment.settingsTabOnLaunch {
@@ -88,12 +99,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // A visible overlay is not a destination for an explicit reopen.
         let model = AppEnvironment.model
-        if !model.refreshPermissions().isGranted && !model.isPreviewMode {
-            PermissionGuideWindowController.shared.show(model: model)
-            return false
-        }
-        return true
+        ReopenDestination.resolve(for: model).show(model: model)
+        return false
     }
 
     public func applicationWillTerminate(_ notification: Notification) {

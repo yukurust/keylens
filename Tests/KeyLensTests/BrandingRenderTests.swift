@@ -264,6 +264,13 @@ final class BrandingRenderTests: XCTestCase {
             )
         }
 
+        model.isPaused = true
+        try writePNG(
+            render(SettingsView(model: model, tab: .privacy), size: CGSize(width: 840, height: 620), appearance: .darkAqua),
+            to: output.appendingPathComponent("settings-privacy-paused.png")
+        )
+        model.isPaused = false
+
         let (deniedDefaults, deniedSuite) = makeIsolatedDefaults("screenshots-denied")
         defer { deniedDefaults.removePersistentDomain(forName: deniedSuite) }
         let guidePermission = StaticInputMonitoringPermission(status: .denied)

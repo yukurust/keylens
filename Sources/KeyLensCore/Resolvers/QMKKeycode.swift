@@ -30,6 +30,11 @@ public struct ParsedQMKKeycode: Equatable, Sendable {
         kind == .transparent
     }
 
+    var isLayerTap: Bool {
+        if case .layerTap = kind { return true }
+        return false
+    }
+
     public var isHoldLayer: Bool {
         switch kind {
         case .momentary, .layerTap, .oneShot, .layerTapToggle: return true

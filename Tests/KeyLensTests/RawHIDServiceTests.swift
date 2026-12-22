@@ -183,6 +183,21 @@ final class RawHIDServiceTests: XCTestCase {
         service.setPollingActive(true)
         let updatedAgain = await waitUntil(timeout: 1.0) { matrixUpdates.contains([mo1]) }
         XCTAssertTrue(updatedAgain)
+
+        service.discardPrivateMatrix()
+        XCTAssertTrue(service.lastMatrix.isEmpty)
+        let polls = service.matrixPollCount
+        service.setPollingActive(true)
+        let resumed = await waitUntil(timeout: 1) { service.matrixPollCount > polls }
+        XCTAssertTrue(resumed)
+        XCTAssertTrue(service.lastMatrix.isEmpty)
+        currentPositions = []
+        let beforeRelease = service.matrixPollCount
+        let released = await waitUntil(timeout: 1) { service.matrixPollCount > beforeRelease + 1 }
+        XCTAssertTrue(released)
+        currentPositions = [mo2]
+        let newPress = await waitUntil(timeout: 1) { service.lastMatrix == [mo2] }
+        XCTAssertTrue(newPress)
     }
 
     func testDisablingMonitoringClosesTransportImmediately() async throws {

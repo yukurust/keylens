@@ -128,6 +128,13 @@ public final class OverlayFadeController {
         phase = .hidden
     }
 
+    /// Show the current layout without simulating input or taking over a held key.
+    func showBriefly() {
+        guard !manuallyForced, pressedKeys.isEmpty else { return }
+        phase = .visible
+        scheduleFadeOut()
+    }
+
     /// Preview/demo helper: show immediately without a pressed key or timer.
     public func forcePreviewVisible(_ visible: Bool) {
         cancelTimer()

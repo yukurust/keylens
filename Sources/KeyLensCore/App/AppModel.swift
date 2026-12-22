@@ -6,6 +6,55 @@ import Foundation
 /// unit-tested without physical keyboards or TCC permission.
 @MainActor
 public final class AppModel: ObservableObject {
+    @Published public var isPaused = false {
+        didSet {
+            guard oldValue != isPaused else { return }
+            defaults.set(isPaused, forKey: "privacy.paused")
+            clearPrivateInput()
+        }
+    }
+    @Published var modifiersOnly = false {
+        didSet {
+            defaults.set(modifiersOnly, forKey: "privacy.modifiersOnly")
+            clearPrivateInput()
+        }
+    }
+    @Published var excludedApps: Set<String> = [] {
+        didSet {
+            defaults.set(excludedApps.sorted(), forKey: "privacy.excludedApps")
+            refreshPrivacy()
+        }
+    }
+    @Published var pauseShortcut: PauseShortcut = .p {
+        didSet {
+            defaults.set(pauseShortcut.rawValue, forKey: "privacy.shortcut")
+            registerShortcuts?()
+        }
+    }
+    @Published var pauseShortcutUnavailable = false
+    @Published var automaticSuppression: String? {
+        didSet { clearPrivateInput() }
+    }
+    var registerShortcuts: (() -> Void)?
+    var inputContext: (() -> InputContext)?
+    var privacyTimer: Timer?
+
+    let privateInputCleared = PassthroughSubject<Void, Never>()
+
+    private func clearPrivateInput() {
+        privateInputCleared.send()
+        panelController?.hideImmediately()
+        rawHIDService.discardPrivateMatrix()
+        previewPressedKeyIDs.removeAll()
+        hasReceivedKeyboardInput = false
+        keyboardSourceStatusText = vialRawHIDEnabled ? "入力元判定: 未判定" : "入力元判定: 未判定（Vial Raw HID 連携 OFF）"
+        lastKeyboardInputDiagnosticsText = "最終入力: なし"
+        clearHeldInputStateForLayoutSwitch()
+        if positionAdjustmentEnabled { positionAdjustmentEnabled = false }
+        fadeController.reset()
+        refreshPresentation()
+    }
+
     // MARK: - Dependencies
 
     public let defaults: UserDefaults
@@ -109,7 +158,12 @@ public final class AppModel: ObservableObject {
 
     @Published public var positionAdjustmentEnabled: Bool = false {
         didSet {
+            if positionAdjustmentEnabled && isInputSuppressed {
+                positionAdjustmentEnabled = false
+                return
+            }
             guard oldValue != positionAdjustmentEnabled else { return }
+            cancelSourceProbe()
             fadeController.setManuallyForced(positionAdjustmentEnabled)
             panelController?.setPositionAdjustmentEnabled(positionAdjustmentEnabled)
             if !positionAdjustmentEnabled {
@@ -131,8 +185,18 @@ public final class AppModel: ObservableObject {
     private var karabinerConfig: KarabinerConfig = .empty
     private var karabinerResolver = KarabinerResolver(config: .empty)
     private var karabinerState = KarabinerState()
+    private let tapDelay = CornixTapDelay()
+    private(set) var cornixChanges = CornixChanges()
+    @Published var cornixStyles: [Int: CornixStyle] {
+        didSet {
+            defaults.set(try? JSONEncoder().encode(cornixStyles), forKey: CornixStyle.key)
+            refreshPresentation()
+        }
+    }
+
     private var cornixLayerState: CornixLayerState
     @Published private(set) var hasReceivedKeyboardInput = false
+    let guideShiftPressed = PassthroughSubject<Void, Never>()
     private var hasStarted = false
     private var karabinerWatcher: KarabinerConfigWatcher?
     private var heldStandardUsages: Set<UInt32> = []
@@ -148,6 +212,13 @@ public final class AppModel: ObservableObject {
     private var karabinerConfigAppliedExternally = false
     private let sourceProbeDelay: TimeInterval
     private var sourceProbeTask: Task<Void, Never>?
+    private var probingUsages = Set<UInt32>()
+    private var probeStarted: ContinuousClock.Instant?
+    private var probeCounter: CornixReportCounterSample?
+    private var releasedProbeUsages = Set<UInt32>()
+    private var tapHighlights = Set<UInt32>()
+    private var tapClearTask: Task<Void, Never>?
+    private var lastRawActivity: ContinuousClock.Instant?
     public let cornixReportCounter: CornixKeyboardReportCounting?
     private var sourceClassifier = CornixKeyboardSourceClassifier()
     private var hasCornixReportCounterSample = false
@@ -168,6 +239,11 @@ public final class AppModel: ObservableObject {
     ) {
         let store = SettingsStore(defaults: defaults)
         self.defaults = defaults
+        self.cornixStyles = CornixStyle.load(defaults)
+        self.isPaused = defaults.bool(forKey: "privacy.paused")
+        self.modifiersOnly = defaults.bool(forKey: "privacy.modifiersOnly")
+        self.excludedApps = Set(defaults.stringArray(forKey: "privacy.excludedApps") ?? [])
+        self.pauseShortcut = PauseShortcut(rawValue: defaults.string(forKey: "privacy.shortcut") ?? "") ?? .p
         self.settings = store
         self.isPreviewMode = previewMode
         self.karabinerFileURL = karabinerFileURL
@@ -277,6 +353,11 @@ public final class AppModel: ObservableObject {
         }
 
         // Standard keyboard HID callbacks
+        (keyboardMonitor as? IOKitKeyboardMonitor)?.acceptsInput = { [weak self] in
+            guard let self else { return false }
+            self.refreshPrivacy()
+            return !self.isInputSuppressed
+        }
         keyboardMonitor.onEvent = { [weak self] event in
             self?.handleKeyboardEvent(event)
         }
@@ -294,6 +375,14 @@ public final class AppModel: ObservableObject {
         }
         rawHIDService.onStatusChange = { [weak self] text in
             self?.rawHIDStatusText = text
+            if self?.rawHIDService.vialLockState.isLocked == true {
+                self?.releasedProbeUsages.removeAll()
+                self?.probeCounter = nil
+            }
+        }
+        rawHIDService.onEmptyPoll = { [weak self] started in
+            guard let self, let probeStarted = self.probeStarted, started >= probeStarted else { return }
+            self.finishSourceProbe(confirmedEmpty: true)
         }
         rawHIDService.onMatrixUpdate = { [weak self] positions in
             self?.handleRawMatrixUpdate(positions)
@@ -305,9 +394,11 @@ public final class AppModel: ObservableObject {
             self?.applyFetchedVialKeymap(keymap)
         }
         rawHIDService.onDiagnosticsChange = { [weak self] text in
-            self?.rawHIDDiagnosticsText = text
+            guard let self, self.vialRawHIDEnabled else { return }
+            self.rawHIDDiagnosticsText = text
         }
 
+        if isPaused || modifiersOnly { rawHIDService.discardPrivateMatrix() }
         refreshPermissions()
 
         // Restore a previously selected custom layout. Invalid persisted files
@@ -382,6 +473,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func stop() {
+        privacyTimer?.invalidate()
         hasStarted = false
         cancelSourceProbe()
         karabinerWatcher?.stop()
@@ -391,15 +483,15 @@ public final class AppModel: ObservableObject {
             cornixReportCounter?.invalidate()
         }
         keyboardMonitor.stop()
-        fadeController.reset()
         if positionAdjustmentEnabled {
             panelController?.persistCurrentPosition(using: positionStore)
         }
-        updateRawHIDPolling()
+        clearPrivateInput()
     }
 
     public func attachPanelController(_ controller: PanelController) {
         panelController = controller
+        applyOverlayTheme()
         controller.updateLayout(for: currentPreset)
         controller.setPositionAdjustmentEnabled(positionAdjustmentEnabled)
         controller.overlayVisibilityChanged(isOverlayShown)
@@ -459,7 +551,7 @@ public final class AppModel: ObservableObject {
     public var layerNames: [String] {
         if activeLayoutID == .cornixLP42 {
             let keymap = currentCornixKeymap()
-            return (0..<keymap.layerCount).map { keymap.layerName(at: $0) }
+            return (0..<keymap.layerCount).map { cornixStyles[$0, default: .init()].title(keymap.layerName(at: $0)) }
         }
         let resolver = GenericLayoutResolver(preset: currentPreset)
         return (0..<resolver.layerCount).map { resolver.layerName(at: $0) }
@@ -479,7 +571,7 @@ public final class AppModel: ObservableObject {
 
     public var currentLayerDisplayText: String {
         if layerStatus.index == 0 && layerStatus.source == .base {
-            return "Base"
+            return layerStatus.name
         }
         return "L\(layerStatus.index) \(layerStatus.name)（\(layerStatus.displayText)）"
     }
@@ -488,7 +580,7 @@ public final class AppModel: ObservableObject {
         presentations.first { $0.keyID == keyID }
     }
 
-    private func currentCornixKeymap() -> VialKeymap {
+    func currentCornixKeymap() -> VialKeymap {
         vialKeymaps[.cornixLP42] ?? cornixDefaultKeymap
     }
 
@@ -503,7 +595,7 @@ public final class AppModel: ObservableObject {
     }
 
     private func currentPhysicalModifiers() -> Set<String> {
-        let heldKeyCodes = heldStandardUsages.compactMap { JISKeyTable.keyCode(forHIDUsage: $0) }
+        let heldKeyCodes = heldStandardUsages.subtracting(probingUsages).compactMap { JISKeyTable.keyCode(forHIDUsage: $0) }
         return Set(heldKeyCodes).intersection(JISKeyTable.modifierKeyCodes)
     }
 
@@ -545,8 +637,7 @@ public final class AppModel: ObservableObject {
         if wasGranted {
             keyboardMonitor.stop()
             rawHIDService.setMonitoringEnabled(false)
-            clearHeldInputStateForLayoutSwitch()
-            fadeController.reset()
+            clearPrivateInput()
         }
         if status.isGranted {
             keyboardMonitor.start()
@@ -561,12 +652,14 @@ public final class AppModel: ObservableObject {
         if ProcessInfo.processInfo.environment["KEYLENS_DISABLE_PERMISSION_ALERT"] == "1" {
             return false
         }
-        return inputMonitoringStatus != .granted
+        return GuideLaunch.shouldPresent(defaults: defaults, granted: isPermissionGranted)
     }
 
     // MARK: - Standard HID input
 
     internal func handleDeviceConnected(_ device: HIDDeviceInfo) {
+        // Enumeration after wake/restart is not a key press.
+        if rawHIDConnected && activeLayoutID == .cornixLP42 { return }
         activeDeviceName = device.displayName
         if layoutSelection == .automatic,
            !device.isKarabinerVirtualKeyboard,
@@ -577,25 +670,36 @@ public final class AppModel: ObservableObject {
     }
 
     internal func handleKeyboardEvent(_ event: KeyboardHIDEvent) {
-        guard isPermissionGranted, event.usagePage == 0x07 else { return }
+        refreshPrivacy()
+        guard !isInputSuppressed, isPermissionGranted, event.usagePage == 0x07,
+              !modifiersOnly || (0xE0...0xE7).contains(event.usage),
+              event.isDown || heldStandardUsages.contains(event.usage),
+              !event.isRepeat || heldStandardUsages.contains(event.usage) else { return }
         let keyCode = JISKeyTable.keyCode(forHIDUsage: event.usage)
         let fadeToken = "hid-\(event.usage)"
         let sourceResolution = resolvePhysicalSource(for: event)
-        let source = sourceResolution.source
-        let resolvedDevice = sourceResolution.device
         let isVirtualKeyboard = event.device.isKarabinerVirtualKeyboard
+        let rawHeld = tapDelay.pending != nil || !cornixLayerState.rawHeldPositions.isEmpty
+        let rawEvidence = isVirtualKeyboard && rawHIDConnected && rawHeld
+        let source = rawEvidence ? StandardKeyboardSource.cornix : sourceResolution.source
+        let resolvedDevice = rawEvidence ? HIDDeviceInfo.cornixLP : sourceResolution.device
+        let newDown = event.isDown && !event.isRepeat && standardDownDevices[event.usage]?.contains(event.device) != true
+        // A virtual output can precede the matrix report. Neither an unchanged
+        // BLE counter nor a key-up proves the user switched keyboards.
+        let probe = newDown && layoutSelection == .automatic && isVirtualKeyboard
+            && vialRawHIDEnabled && rawHIDConnected && !modifiersOnly
+            && !positionAdjustmentEnabled && source != .cornix
 
         updateSourceDiagnostics(
             source: source,
             resolvedDevice: resolvedDevice,
-            event: event,
             isVirtualKeyboard: isVirtualKeyboard
         )
         activeDeviceInfo = resolvedDevice
         if isVirtualKeyboard {
             switch source {
             case .cornix:
-                activeDeviceName = "Cornix LP（Karabiner 仮想キーボード経由 / BLE レポート検出）"
+                activeDeviceName = "Cornix LP（Karabiner 仮想キーボード経由）"
             case .magic:
                 activeDeviceName = "Magic Keyboard（Karabiner 仮想キーボード経由）"
             case .unknown:
@@ -605,7 +709,7 @@ public final class AppModel: ObservableObject {
             activeDeviceName = event.device.displayName
         }
 
-        if layoutSelection == .automatic,
+        if newDown, !probe, layoutSelection == .automatic,
            let target = automaticLayoutTarget(for: event, source: source),
            target != activeLayoutID {
             switchActiveLayout(to: target, preserveHeldInput: isVirtualKeyboard)
@@ -625,25 +729,16 @@ public final class AppModel: ObservableObject {
                 standardDownDevices[usage, default: []].insert(event.device)
             }
             if isNewDeviceDown, !wasGloballyHeld {
-                if activeLayoutID != .cornixLP42 {
-                    handleGenericLayerKeyDown(usage: usage)
-                }
-                heldStandardUsages.insert(event.usage)
-                fadeController.keyDown(keyID: fadeToken)
-                _ = cornixLayerState.handleFallbackHIDEvent(usage: event.usage, isDown: true)
-                if let keyCode {
-                    feedStandardKarabinerPress(usage: event.usage, keyCode: keyCode, device: resolvedDevice)
+                heldStandardUsages.insert(usage)
+                if usage == 0xE1 || usage == 0xE5 { guideShiftPressed.send() }
+                if probe {
+                    probingUsages.insert(usage)
+                    scheduleSourceProbe(source: source)
+                } else {
+                    showStandardPress(usage, device: resolvedDevice)
                 }
             }
             refreshPresentation()
-            if layoutSelection == .automatic,
-               isVirtualKeyboard,
-               source == .unknown,
-               activeLayoutID == .cornixLP42,
-               vialRawHIDEnabled,
-               rawHIDConnected {
-                scheduleSourceProbe(device: .builtInMagicKeyboard)
-            }
         } else {
             let usage = event.usage
             var didReleaseUsage = false
@@ -666,6 +761,17 @@ public final class AppModel: ObservableObject {
             }
             if didReleaseUsage {
                 heldStandardUsages.remove(usage)
+                if probingUsages.remove(usage) != nil {
+                    // A tap shorter than the polling interval is ambiguous without
+                    // independent BLE evidence. Never replay it as a held key.
+                    if source == .magic, let probeCounter, probeCounter == stableCounter {
+                        releasedProbeUsages.insert(usage)
+                        probeStarted = .now
+                    }
+                    if probingUsages.isEmpty && releasedProbeUsages.isEmpty { cancelSourceProbe() }
+                    refreshPresentation()
+                    return
+                }
                 fadeController.keyUp(keyID: fadeToken)
                 _ = cornixLayerState.handleFallbackHIDEvent(usage: usage, isDown: false)
                 handleGenericLayerKeyUp(usage: usage)
@@ -676,6 +782,15 @@ public final class AppModel: ObservableObject {
                 }
             }
             refreshPresentation()
+        }
+    }
+
+    private func showStandardPress(_ usage: UInt32, device: HIDDeviceInfo) {
+        if activeLayoutID != .cornixLP42 { handleGenericLayerKeyDown(usage: usage) }
+        fadeController.keyDown(keyID: "hid-\(usage)")
+        _ = cornixLayerState.handleFallbackHIDEvent(usage: usage, isDown: true)
+        if let keyCode = JISKeyTable.keyCode(forHIDUsage: usage) {
+            feedStandardKarabinerPress(usage: usage, keyCode: keyCode, device: device)
         }
     }
 
@@ -799,14 +914,14 @@ public final class AppModel: ObservableObject {
     private func updateSourceDiagnostics(
         source: StandardKeyboardSource,
         resolvedDevice: HIDDeviceInfo,
-        event: KeyboardHIDEvent,
         isVirtualKeyboard: Bool
     ) {
         let sourceText: String
         if isVirtualKeyboard {
             switch source {
             case .cornix:
-                sourceText = "Cornix LP（BLE レポート数差分）"
+                sourceText = rawHIDConnected && (tapDelay.pending != nil || !cornixLayerState.rawHeldPositions.isEmpty)
+                    ? "Cornix LP（Raw HID）" : "Cornix LP（BLE レポート数差分）"
             case .magic:
                 sourceText = "Magic Keyboard（Cornix レポート差分なし）"
             case .unknown:
@@ -818,10 +933,7 @@ public final class AppModel: ObservableObject {
             sourceText = resolvedDevice.displayName
         }
         keyboardSourceStatusText = "入力元判定: \(sourceText)"
-        let keyCode = JISKeyTable.keyCode(forHIDUsage: event.usage) ?? "unknown"
-        let label = JISKeyTable.label(for: keyCode, shifted: isShiftHeld())
-        let direction = event.isDown ? "押下" : "解放"
-        lastKeyboardInputDiagnosticsText = "最終入力: \(sourceText) / \(direction) / \(label) (usage 0x\(String(format: "%02X", event.usage)))"
+        lastKeyboardInputDiagnosticsText = "入力を検出しました"
     }
 
     private func feedStandardKarabinerPress(usage: UInt32, keyCode: String, device: HIDDeviceInfo) {
@@ -860,6 +972,7 @@ public final class AppModel: ObservableObject {
     private func handleRawConnectionChange(connected: Bool, info: HIDDeviceInfo?) {
         guard vialRawHIDEnabled else { return }
         rawHIDConnected = connected
+        cancelSourceProbe()
         cornixLayerState.setRawHIDConnected(connected)
         rawHIDStatusText = rawHIDService.statusText
         if connected {
@@ -871,7 +984,6 @@ public final class AppModel: ObservableObject {
             releaseRawFadeTokens()
             cornixKarabinerTokens.removeAll()
             cornixLayerState.rawHeldPositions.removeAll()
-            cancelSourceProbe()
             if layoutSelection == .automatic,
                activeLayoutID == .cornixLP42,
                !hasCornixReportCounterSample {
@@ -884,8 +996,13 @@ public final class AppModel: ObservableObject {
     }
 
     internal func handleRawMatrixUpdate(_ positions: Set<MatrixPosition>) {
+        refreshPrivacy()
+        guard !isInputSuppressed, !modifiersOnly else { return }
         guard vialRawHIDEnabled, rawHIDConnected else {
             return
+        }
+        if !positions.isEmpty || !cornixLayerState.rawHeldPositions.isEmpty || tapDelay.pending != nil {
+            lastRawActivity = .now
         }
         if activeLayoutID != .cornixLP42 {
             // In automatic mode the Karabiner virtual keyboard hides whether the
@@ -898,7 +1015,11 @@ public final class AppModel: ObservableObject {
         } else if !positions.isEmpty {
             cancelSourceProbe()
         }
-        let previous = cornixLayerState.rawHeldPositions
+        var previous = cornixLayerState.rawHeldPositions
+        if let pending = tapDelay.pending {
+            previous.insert(pending)
+            if positions != [pending] { tapDelay.cancel() }
+        }
         let newlyPressed = positions.subtracting(previous)
         let released = previous.subtracting(positions)
 
@@ -908,6 +1029,17 @@ public final class AppModel: ObservableObject {
         if !newlyPressed.isEmpty || !released.isEmpty {
             let resolver = VialLayerResolver(keymap: currentCornixKeymap())
             let currentLayer = cornixLayerState.effectiveLayer(resolver: resolver).index
+            if previous.isEmpty, positions.count == 1, let key = positions.first,
+               QMKKeycodeInterpreter.parse(resolver.keycode(at: key, layer: currentLayer)).isLayerTap {
+                tapDelay.begin(key) { [weak self] in
+                    guard let self else { return }
+                    self.refreshPrivacy()
+                    guard !self.isInputSuppressed, !self.modifiersOnly,
+                          self.activeLayoutID == .cornixLP42 else { return }
+                    self.cornixLayerState.updateRawMatrix([key])
+                    self.refreshPresentation()
+                }
+            }
             let sortedPressed = newlyPressed.sorted {
                 $0.row != $1.row ? $0.row < $1.row : $0.col < $1.col
             }
@@ -938,7 +1070,7 @@ public final class AppModel: ObservableObject {
             }
         }
 
-        cornixLayerState.updateRawMatrix(positions)
+        cornixLayerState.updateRawMatrix(tapDelay.pending == nil ? positions : [])
 
         // Feed Karabiner with Vial-resolved output keys for keys pressed/released.
         if karabinerIntegrationEnabled, !isPreviewMode {
@@ -979,6 +1111,7 @@ public final class AppModel: ObservableObject {
     }
 
     private func releaseRawFadeTokens() {
+        tapDelay.cancel()
         for token in rawFadeTokens {
             fadeController.keyUp(keyID: token)
         }
@@ -1015,6 +1148,7 @@ public final class AppModel: ObservableObject {
     // MARK: - Raw HID monitoring toggle
 
     private func applyVialMonitoringChange() {
+        cancelSourceProbe()
         cornixLayerState.setMonitoringEnabled(vialRawHIDEnabled)
         if vialRawHIDEnabled {
             refreshCornixSourceBaseline()
@@ -1045,12 +1179,13 @@ public final class AppModel: ObservableObject {
     }
 
     private func updateRawHIDPolling() {
-        let needsRawMatrixSourceDetection = activeLayoutID != .cornixLP42 && !hasCornixReportCounterSample
+        // A BLE counter cannot identify layer-only keys without a standard report.
+        let needsRawMatrixSourceDetection = layoutSelection == .automatic
         // Layer-only keys (MO/LT/TT/OSL) and a held layer-tap key can emit no
         // standard HID output until they are released. Keep Raw HID matrix
         // polling active even while the overlay is hidden so a held layer key
         // can wake the overlay and show the target layer's keymap.
-        let shouldPoll = !isPreviewMode
+        let shouldPoll = !isPreviewMode && !isInputSuppressed && !modifiersOnly
             && vialRawHIDEnabled
             && rawHIDConnected
             && (activeLayoutID == .cornixLP42 || needsRawMatrixSourceDetection)
@@ -1079,6 +1214,7 @@ public final class AppModel: ObservableObject {
     // MARK: - Layout switching
 
     private func applyLayoutSelectionChange() {
+        cancelSourceProbe()
         if let presetID = layoutSelection.presetID {
             if presetID == .custom, customPreset == nil {
                 if let path = settings.customLayoutPath {
@@ -1126,7 +1262,11 @@ public final class AppModel: ObservableObject {
         }
         layerCount = max(1, count)
         cornixLayerState.setLayerCount(layerCount)
-        let clamped = max(0, min(manualLayerIndex, max(0, layerCount - 1)))
+        // Auto-detection can temporarily switch to a single-layer keyboard.
+        let saved = activeLayoutID == .cornixLP42
+            ? defaults.object(forKey: "cornix.manualLayer") as? Int ?? manualLayerIndex
+            : manualLayerIndex
+        let clamped = max(0, min(saved, max(0, layerCount - 1)))
         manualLayerIndex = clamped
         settings.manualLayerIndex = clamped
         cornixLayerState.selectManualLayer(clamped)
@@ -1159,41 +1299,80 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Re-feeds currently held standard keys to Karabiner after switching back
-    /// from Cornix to Magic, because standard feeding is skipped while Cornix
-    /// Raw HID mode is active.
-    private func replayHeldStandardKarabinerPresses(device: HIDDeviceInfo) {
-        for usage in heldStandardUsages where standardKarabinerTokens[usage] == nil {
-            guard let keyCode = JISKeyTable.keyCode(forHIDUsage: usage) else { continue }
-            feedStandardKarabinerPress(usage: usage, keyCode: keyCode, device: device)
+    private var stableCounter: CornixReportCounterSample? {
+        guard rawHIDDeviceInfo?.transport?.lowercased().contains("bluetooth") == true,
+              !rawHIDService.vialLockState.isLocked,
+              sourceClassifier.lastDelta == 0,
+              let id = sourceClassifier.lastServiceID,
+              let count = sourceClassifier.lastReportCount, count > 0 else { return nil }
+        if let lastRawActivity, lastRawActivity.duration(to: .now) < .seconds(sourceProbeDelay) { return nil }
+        return CornixReportCounterSample(serviceID: id, reportCount: count)
+    }
+
+    /// Wait for matrix evidence before painting virtual HID output. Never
+    /// interpret a failed poll, lock or expired timer as an empty report.
+    private func scheduleSourceProbe(source: StandardKeyboardSource) {
+        probeStarted = .now
+        let counter = source == .magic ? stableCounter : nil
+        if sourceProbeTask != nil {
+            if counter != probeCounter { probeCounter = nil }
+            return
+        }
+        probeCounter = counter
+        let delay = sourceProbeDelay
+        sourceProbeTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.finishSourceProbe(confirmedEmpty: false)
         }
     }
 
-    /// If the layout is Cornix LP in automatic mode and a virtual-keyboard event
-    /// arrives, give Raw HID one poll interval to prove the key came from Cornix.
-    /// If the Cornix matrix stays empty, the key came from another keyboard, so
-    /// fall back to Magic Keyboard.
-    private func scheduleSourceProbe(device: HIDDeviceInfo) {
-        cancelSourceProbe()
-        let seconds = max(0.01, sourceProbeDelay)
-        sourceProbeTask = Task { @MainActor [weak self] in
-            let nanoseconds = UInt64(seconds * 1_000_000_000)
-            try? await Task.sleep(nanoseconds: nanoseconds)
-            guard !Task.isCancelled, let self else { return }
-            self.sourceProbeTask = nil
-            guard self.layoutSelection == .automatic,
-                  self.activeLayoutID == .cornixLP42,
-                  self.vialRawHIDEnabled,
-                  self.rawHIDConnected,
-                  self.cornixLayerState.rawHeldPositions.isEmpty,
-                  self.rawHIDService.lastMatrix.isEmpty else { return }
-            self.switchActiveLayout(to: .magicKeyboardJIS, preserveHeldInput: true)
-            self.replayHeldStandardKarabinerPresses(device: device)
-            self.refreshPresentation()
+    private func finishSourceProbe(confirmedEmpty: Bool) {
+        refreshPrivacy()
+        let usages = probingUsages
+        var taps = Set<UInt32>()
+        if confirmedEmpty, !releasedProbeUsages.isEmpty, let probeCounter,
+           probeCounter == stableCounter, probeCounter == cornixReportCounter?.sample() {
+            taps = releasedProbeUsages
         }
+        resetProbe()
+        guard !usages.isEmpty || !taps.isEmpty, !isInputSuppressed, !modifiersOnly,
+              isPermissionGranted, !positionAdjustmentEnabled,
+              layoutSelection == .automatic, vialRawHIDEnabled, rawHIDConnected,
+              tapDelay.pending == nil, cornixLayerState.rawHeldPositions.isEmpty,
+              rawHIDService.lastMatrix.isEmpty else { return }
+        if confirmedEmpty && activeLayoutID != .magicKeyboardJIS {
+            switchActiveLayout(to: .magicKeyboardJIS, preserveHeldInput: true)
+        }
+        for usage in usages {
+            showStandardPress(usage, device: .builtInMagicKeyboard)
+        }
+        if !taps.isEmpty {
+            // Visual feedback only. Do not replay modifiers, layers or remaps.
+            tapHighlights = taps
+            fadeController.showBriefly()
+            tapClearTask?.cancel()
+            tapClearTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(85)) } catch { return }
+                self?.tapHighlights.removeAll()
+                self?.refreshPresentation()
+            }
+        }
+        refreshPresentation()
     }
 
     private func cancelSourceProbe() {
+        tapClearTask?.cancel()
+        tapClearTask = nil
+        tapHighlights.removeAll()
+        resetProbe()
+    }
+
+    private func resetProbe() {
+        probeCounter = nil
+        releasedProbeUsages.removeAll()
+        probeStarted = nil
+        probingUsages.removeAll()
         sourceProbeTask?.cancel()
         sourceProbeTask = nil
     }
@@ -1214,18 +1393,19 @@ public final class AppModel: ObservableObject {
             let keymap = currentCornixKeymap()
             let resolver = VialLayerResolver(keymap: keymap)
             let status = cornixLayerState.effectiveLayer(resolver: resolver)
-            newLayerStatus = status
+            let style = cornixStyles[status.index, default: .init()]
+            newLayerStatus = LayerStatus(index: status.index, name: style.title(status.name), source: status.source)
 
             let rawHoldSources = cornixLayerState.layerHoldSourcePositions(
                 resolver: resolver,
                 activeLayer: status.index
             )
-            let rawModeActive = vialRawHIDEnabled && rawHIDConnected
+            let rawModeActive = vialRawHIDEnabled && rawHIDConnected && !modifiersOnly
 
             var pressedIDs = Set<String>()
             if rawModeActive {
                 for key in preset.keys {
-                    if let matrix = key.matrix, cornixLayerState.rawHeldPositions.contains(matrix) {
+                    if let matrix = key.matrix, cornixLayerState.rawHeldPositions.contains(matrix) || tapDelay.pending == matrix {
                         pressedIDs.insert(key.id)
                     }
                 }
@@ -1263,7 +1443,7 @@ public final class AppModel: ObservableObject {
                 var sublabel = qmk.sublabel
                 var layerTarget = qmk.layerTarget
                 var disabled = qmk.isDisabled || qmk.isTransparent
-                var isLayerSource = isRawHoldSource || (isPressed && qmk.isHoldLayer && qmk.layerTarget != nil)
+                var isLayerSource = isRawHoldSource
 
                 if qmk.isHoldLayer {
                     // Layer keys display the tap key (or MO) plus the layer badge.
@@ -1298,6 +1478,7 @@ public final class AppModel: ObservableObject {
                     sublabel: sublabel,
                     isPressed: isPressed,
                     isLayerActiveSource: isLayerSource,
+                    isLayerTap: qmk.isHoldLayer && QMKKeycodeInterpreter.parse(rawCode).isLayerTap,
                     isDisabled: disabled,
                     layerTarget: layerTarget
                 ))
@@ -1307,8 +1488,9 @@ public final class AppModel: ObservableObject {
             // These work without Vial Raw HID or Karabiner; Karabiner remaps and
             // variable layers are layered on top only when that option is ON.
             let generic = GenericLayoutResolver(preset: preset)
+            let visibleUsages = heldStandardUsages.subtracting(probingUsages)
             let layerResolution = generic.resolveLayer(
-                heldUsages: heldStandardUsages,
+                heldUsages: visibleUsages,
                 fallbackLayers: cornixLayerState.heldFallbackLayers,
                 fallbackEnabled: fallbackFnLayerEnabled,
                 manualLayer: manualLayerIndex,
@@ -1326,7 +1508,7 @@ public final class AppModel: ObservableObject {
                 )
             }
 
-            var pressedIDs = generic.keyIDs(forHeldUsages: heldStandardUsages)
+            var pressedIDs = generic.keyIDs(forHeldUsages: visibleUsages.union(tapHighlights))
             if isPreviewMode {
                 pressedIDs.formUnion(previewPressedKeyIDs)
             }
@@ -1388,9 +1570,14 @@ public final class AppModel: ObservableObject {
             }
         }
 
+        if activeLayoutID == .cornixLP42 {
+            cornixChanges.update(layer: newLayerStatus.index, before: presentations, after: newPresentations)
+        } else {
+            cornixChanges = CornixChanges()
+        }
         presentations = newPresentations
         layerStatus = newLayerStatus
-        let visible = fadeController.isOverlayVisible || positionAdjustmentEnabled
+        let visible = !isInputSuppressed && (fadeController.isOverlayVisible || positionAdjustmentEnabled)
         let changed = visible != isOverlayShown
         isOverlayShown = visible
         panelController?.updateLayout(for: currentPreset)
@@ -1411,6 +1598,9 @@ public final class AppModel: ObservableObject {
 
     public func selectManualLayer(_ index: Int) {
         let clamped = max(0, min(index, max(0, layerCount - 1)))
+        if activeLayoutID == .cornixLP42, !isPreviewMode {
+            defaults.set(clamped, forKey: "cornix.manualLayer")
+        }
         manualLayerIndex = clamped
         settings.manualLayerIndex = clamped
         cornixLayerState.selectManualLayer(clamped)
@@ -1633,7 +1823,7 @@ public final class AppModel: ObservableObject {
     /// Dev-only preview state for visual smoke tests. It does not persist settings
     /// and never enables HID polling.
     public func configurePreview(layoutID: LayoutPresetID) {
-        guard isPreviewMode else { return }
+        guard isPreviewMode, !isInputSuppressed, !modifiersOnly else { return }
         clearHeldInputStateForLayoutSwitch()
         activeLayoutID = layoutID
         previewPressedKeyIDs = []

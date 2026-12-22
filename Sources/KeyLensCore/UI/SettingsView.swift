@@ -6,6 +6,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case general
     case appearance
     case integrations
+    case privacy
     case about
 
     public var id: String { rawValue }
@@ -15,6 +16,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .general: return "一般"
         case .appearance: return "表示"
         case .integrations: return "入力・連携"
+        case .privacy: return "プライバシー"
         case .about: return "このアプリについて"
         }
     }
@@ -24,6 +26,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .general: return "gearshape"
         case .appearance: return "rectangle.on.rectangle"
         case .integrations: return "keyboard"
+        case .privacy: return "hand.raised"
         case .about: return "info.circle"
         }
     }
@@ -58,9 +61,10 @@ public struct SettingsView: View {
         let query = navigation.query.trimmingCharacters(in: .whitespacesAndNewlines)
         return SettingsTab.allCases.filter { tab in
             let topics: String = switch tab {
-            case .general: "権限 入力監視 キーボード レイアウト クイック設定"
-            case .appearance: "位置 フェードアウト 手動レイヤー ハイライト"
+            case .general: "権限 入力監視 キーボード レイアウト クイック設定 表示例 プレビュー"
+            case .appearance: "位置 フェードアウト 手動レイヤー ハイライト 表示例 プレビュー"
             case .integrations: "Vial Raw HID Karabiner JSON 診断"
+            case .privacy: "一時停止 ショートカット セキュア入力 除外 修飾キー"
             case .about: "KeyLens バージョン 特徴 プライバシー ライセンス"
             }
             return query.isEmpty || (tab.title + " " + topics).localizedStandardContains(query)
@@ -71,7 +75,20 @@ public struct SettingsView: View {
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 212)
-            content
+            VStack(spacing: 0) {
+                content
+                if navigation.tab == .general || navigation.tab == .appearance {
+                    SettingsKeyboardPreview(
+                        preset: model.currentPreset,
+                        keymap: model.activeLayoutID == .cornixLP42 ? model.currentCornixKeymap() : nil,
+                        layer: model.manualLayerIndex,
+                        delay: model.fadeOutDelay,
+                        theme: model.overlayTheme,
+                        style: model.activeLayoutID == .cornixLP42 ? model.cornixStyles[model.manualLayerIndex, default: .init()] : nil
+                    )
+                    .equatable()
+                }
+            }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(BrandPalette.windowBackground)
                 .clipShape(.rect(cornerRadius: 14))
@@ -218,6 +235,8 @@ public struct SettingsView: View {
                         appearancePane
                     case .integrations:
                         integrationsPane
+                    case .privacy:
+                        PrivacyPane(model: model)
                     case .about:
                         aboutPane
                     }
@@ -236,6 +255,7 @@ public struct SettingsView: View {
         case .general: return "入力監視の権限と、表示するキーボードレイアウトを設定します。"
         case .appearance: return "Liquid Glass オーバーレイの表示位置・フェード・レイヤーを調整します。"
         case .integrations: return "既定では入力監視のみで動作します。Vial・Karabiner・カスタム JSON は任意のオプションです。"
+        case .privacy: return "画面を共有すると、押したキーが相手に見える場合があります。"
         case .about: return "KeyLens について"
         }
     }
@@ -414,6 +434,14 @@ public struct SettingsView: View {
                 }
             }
 
+            brandCard(title: "テーマ") {
+                Picker("キーボードのテーマ", selection: $model.overlayTheme) {
+                    ForEach(OverlayTheme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+
             brandCard(title: "フェードアウト") {
                 Text("最後のキーを離してからオーバーレイが消えるまでの時間")
                     .font(BrandTypography.cardCaption)
@@ -430,13 +458,14 @@ public struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
 
-            brandCard(title: "手動レイヤー") {
+            brandCard(title: model.activeLayoutID == .cornixLP42 && model.rawHIDConnected ? "切断時のレイヤー" : "手動レイヤー") {
                 HStack(spacing: 8) {
                     Button {
                         model.selectPreviousManualLayer()
                     } label: {
                         Image(systemName: "chevron.left")
                     }
+                    .accessibilityLabel("前のレイヤー")
                     .buttonStyle(.brandSecondary)
                     .disabled(model.layerCount <= 1)
 
@@ -458,13 +487,17 @@ public struct SettingsView: View {
                     } label: {
                         Image(systemName: "chevron.right")
                     }
+                    .accessibilityLabel("次のレイヤー")
                     .buttonStyle(.brandSecondary)
                     .disabled(model.layerCount <= 1)
                 }
-                Text("現在: \(model.currentLayerDisplayText)。レイヤー数は選択中のレイアウトに依存します（標準レイアウトは 1、Cornix LP は 10）。")
-                    .font(BrandTypography.cardCaption)
-                    .foregroundStyle(BrandPalette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if model.activeLayoutID == .cornixLP42 {
+                    CornixLayerControls(model: model)
+                } else {
+                    Text("表示中　\(model.currentLayerDisplayText)")
+                        .font(BrandTypography.cardCaption)
+                        .foregroundStyle(BrandPalette.textSecondary)
+                }
             }
 
             brandCard(title: "キーハイライト") {
@@ -911,7 +944,14 @@ public final class SettingsWindowController: NSWindowController {
             newWindow.center()
             self.window = newWindow
         }
+        bringSettingsToFront()
+    }
+
+    func bringSettingsToFront() {
         NSApp.activate(ignoringOtherApps: true)
+        if let window, window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         window?.orderFrontRegardless()

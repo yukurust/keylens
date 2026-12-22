@@ -126,6 +126,13 @@ public final class PanelController: NSObject, NSWindowDelegate {
 
     // MARK: - Visibility and position adjustment
 
+    func hideImmediately() {
+        pendingHideTask?.cancel()
+        panel.animationBehavior = .none
+        panel.orderOut(nil)
+        panel.animationBehavior = .utilityWindow
+    }
+
     public func overlayVisibilityChanged(_ visible: Bool) {
         pendingHideTask?.cancel()
         pendingHideTask = nil

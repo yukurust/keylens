@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import UniformTypeIdentifiers
 
@@ -12,13 +13,17 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
     public let statusItem: NSStatusItem
     private let menu = NSMenu()
     private let model: AppModel
+    private var privacyObserver: AnyCancellable?
     private var menuBuilder: StatusMenuBuilder?
 
     public init(model: AppModel) {
         self.model = model
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
-        configureButton()
+        privacyObserver = model.$isPaused.combineLatest(model.$automaticSuppression)
+            .sink { [weak self] paused, reason in
+                self?.configureButton(status: paused ? "一時停止中" : reason)
+            }
         menu.delegate = self
         menu.autoenablesItems = false
         let builder = StatusMenuBuilder(model: model)
@@ -31,15 +36,16 @@ public final class StatusBarController: NSObject, NSMenuDelegate {
         NSStatusBar.system.removeStatusItem(statusItem)
     }
 
-    private func configureButton() {
+    private func configureButton(status: String?) {
         guard let button = statusItem.button else { return }
-        let image = BrandAssets.menuBarImage()
+        let image = status.flatMap { NSImage(systemSymbolName: "pause.circle.fill", accessibilityDescription: $0) }
+            ?? BrandAssets.menuBarImage()
         image.isTemplate = true
         button.image = image
         button.imagePosition = .imageOnly
         button.imageScaling = .scaleProportionallyDown
-        button.toolTip = "KeyLens"
-        button.setAccessibilityLabel("KeyLens")
+        button.toolTip = status.map { "KeyLens — " + $0 } ?? "KeyLens"
+        button.setAccessibilityLabel(button.toolTip)
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
@@ -96,11 +102,25 @@ public final class StatusMenuBuilder: NSObject {
     }
 
     public func rebuild(_ menu: NSMenu) {
+        model.refreshPrivacy()
         menu.removeAllItems()
         menu.autoenablesItems = false
 
+        let pause = actionItem(model.isPaused ? "打鍵表示を再開" : "打鍵表示を一時停止") { [weak model] in
+            model?.isPaused.toggle()
+        }
+        pause.image = NSImage(systemSymbolName: model.isPaused ? "play.fill" : "pause.fill", accessibilityDescription: nil)
+        menu.addItem(pause)
+        let pauseLabel = model.pauseShortcutUnavailable ? "ショートカット未登録" : model.pauseShortcut.spec.displayString
+        menu.addItem(infoItem(model.privacyStatus + "  ·  " + pauseLabel))
+        menu.addItem(.separator())
+
         if !model.isPermissionGranted {
             menu.addItem(infoItem("入力監視が未許可です"))
+            menu.addItem(actionItem("権限の案内を表示…") { [weak self] in
+                guard let self else { return }
+                PermissionGuideWindowController.shared.show(model: self.model)
+            })
             if model.inputMonitoringStatus == .unknown {
                 menu.addItem(actionItem("許可をリクエスト") { [weak self] in
                     guard let self else { return }
@@ -110,10 +130,6 @@ public final class StatusMenuBuilder: NSObject {
             menu.addItem(actionItem("システム設定を開く（入力監視）") { [weak self] in
                 guard let self else { return }
                 PermissionGuideWindowController.shared.show(model: self.model, action: .settings)
-            })
-            menu.addItem(actionItem("権限の案内を表示…") { [weak self] in
-                guard let self else { return }
-                PermissionGuideWindowController.shared.show(model: self.model)
             })
             menu.addItem(.separator())
         }
@@ -128,12 +144,12 @@ public final class StatusMenuBuilder: NSObject {
             guard let self else { return }
             SettingsWindowController.shared.show(model: self.model, tab: .general)
         })
-        menu.addItem(actionItem("このアプリについて…") { [weak self] in
-            guard let self else { return }
-            SettingsWindowController.shared.show(model: self.model, tab: .about)
+        menu.addItem(actionItem("表示を試す", enabled: !model.isInputSuppressed && !model.positionAdjustmentEnabled) { [weak self] in
+            guard let model = self?.model else { return }
+            model.refreshPrivacy()
+            guard !model.isInputSuppressed, !model.positionAdjustmentEnabled else { return }
+            model.fadeController.showBriefly()
         })
-
-        menu.addItem(.separator())
 
         let adjustmentItem = actionItem(
             "表示位置を調整（ドラッグで移動）",
@@ -291,10 +307,17 @@ public final class StatusMenuBuilder: NSObject {
         }
         menu.addItem(submenuItem("状態と診断", submenu: diagnosticsMenu))
 
-        menu.addItem(actionItem("権限と入力監視について…") { [weak self] in
+        menu.addItem(actionItem(model.isPermissionGranted ? "初回案内を開く…" : "権限と入力監視について…") { [weak self] in
             guard let self else { return }
             PermissionGuideWindowController.shared.show(model: self.model)
         })
+        menu.addItem(actionItem("このアプリについて…") { [weak self] in
+            guard let self else { return }
+            SettingsWindowController.shared.show(model: self.model, tab: .about)
+        })
+
+        menu.addItem(.separator())
+
         menu.addItem(actionItem("終了", keyEquivalent: "q", modifiers: .command) {
             NSApp.terminate(nil)
         })

@@ -61,23 +61,10 @@ struct KeyLensHIDDiagnose {
         }
         rawService.onKeymapFetched = { keymap in
             print("VIAL_KEYMAP_FETCHED: layers=\(keymap.layerCount) rows=\(keymap.rows) cols=\(keymap.cols) source=\(keymap.sourceDescription)")
-            let samplePositions: [(Int, Int)] = [(0, 0), (0, 1), (1, 0), (3, 3), (7, 5)]
-            var samples: [String] = []
-            for (row, col) in samplePositions {
-                if let code = keymap.rawKeycode(layer: 0, row: row, col: col) {
-                    samples.append("[\(row),\(col)]=\(code)")
-                }
-            }
-            print("VIAL_KEYMAP_SAMPLE: \(samples.joined(separator: " "))")
-            print("VIAL_KEYMAP_LAYERS: \(keymap.layerNames.joined(separator: ", "))")
             fflush(stdout)
         }
         rawService.onMatrixUpdate = { positions in
-            let sorted = positions
-                .sorted { ($0.row, $0.col) < ($1.row, $1.col) }
-                .map { "\($0.row),\($0.col)" }
-                .joined(separator: ";")
-            print("VIAL_MATRIX_UPDATE: cells=\(positions.count) positions=[\(sorted)]")
+            print("VIAL_MATRIX_UPDATE: cells=\(positions.count)")
             fflush(stdout)
         }
         rawService.setMonitoringEnabled(true)

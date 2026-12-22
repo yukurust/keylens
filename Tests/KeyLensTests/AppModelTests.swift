@@ -269,6 +269,9 @@ final class AppModelTests: XCTestCase {
 
         // Holding LT(1, KC_SPC) at [7,5] switches the whole overlay to layer 1.
         model.handleRawMatrixUpdate([MatrixPosition(row: 7, col: 5)])
+        XCTAssertEqual(model.layerStatus.index, 0)
+        let activated = await waitUntil { model.layerStatus.index == 1 }
+        XCTAssertTrue(activated)
         XCTAssertEqual(model.layerStatus.index, 1)
         XCTAssertEqual(model.layerStatus.source, .rawHID)
         XCTAssertEqual(model.keyPresentation(for: "R10")?.mainLabel, "←")
@@ -282,6 +285,58 @@ final class AppModelTests: XCTestCase {
         model.handleRawMatrixUpdate([])
         XCTAssertEqual(model.layerStatus.index, 0)
         XCTAssertEqual(model.keyPresentation(for: "R10")?.mainLabel, "K")
+    }
+
+    func testCornixTapChordDisconnectAndManualFallback() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let scheduler = ManualFadeScheduler()
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: scheduler,
+                              transport: transport, vialEnabled: true)
+        defer { model.stop() }
+        model.layoutSelection = .cornixLP42
+        model.start()
+        transport.handler = { _ in .failure(.malformedResponse) }
+        transport.simulateConnect(.cornixLP)
+        model.selectManualLayer(2)
+        model.cornixStyles[2] = CornixStyle(name: "数字", accent: .blue)
+        XCTAssertEqual(CornixStyle.load(defaults)[2], model.cornixStyles[2])
+        XCTAssertEqual(model.layerStatus.index, 0)
+        let space = MatrixPosition(row: 7, col: 5)
+        let enter = MatrixPosition(row: 7, col: 3)
+        model.handleRawMatrixUpdate([space])
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isLayerTap, true)
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isLayerActiveSource, false)
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isPressed, true)
+        model.handleRawMatrixUpdate([])
+        scheduler.fireAll()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertFalse(model.isOverlayShown)
+        XCTAssertEqual(model.layerStatus.index, 0)
+        model.handleRawMatrixUpdate([space])
+        model.handleRawMatrixUpdate([space, enter])
+        XCTAssertTrue(model.isOverlayShown)
+        XCTAssertEqual(model.layerStatus.index, 2)
+        XCTAssertEqual(model.layerStatus.name, "数字")
+        model.handleRawMatrixUpdate([enter])
+        XCTAssertEqual(model.layerStatus.index, 2)
+        model.handleRawMatrixUpdate([])
+        XCTAssertTrue(model.cornixChanges.ids.isEmpty)
+        model.handleRawMatrixUpdate([space])
+        transport.simulateDisconnect()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(model.layerStatus.source, .manual)
+        XCTAssertEqual(model.layerStatus.index, 2)
+        XCTAssertFalse(model.presentations.contains(where: \.isLayerActiveSource))
+        monitor.onEvent?(keyEvent(usage: 0x68, isDown: true))
+        XCTAssertEqual(model.layerStatus.index, 1)
+        monitor.onEvent?(keyEvent(usage: 0x68, isDown: false))
+        XCTAssertEqual(model.layerStatus.index, 2)
+        model.layoutSelection = .standardUS
+        model.layoutSelection = .cornixLP42
+        XCTAssertEqual(model.manualLayerIndex, 2)
     }
 
     // MARK: - Vial keymap loading
@@ -365,23 +420,204 @@ final class AppModelTests: XCTestCase {
         manufacturer: "pqrs.org"
     )
 
+    func testShortVirtualTapsNeedStableBLEAndFreshEmptyPoll() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let scheduler = ManualFadeScheduler()
+        let counter = MockCornixKeyboardReportCounter(sample: .init(serviceID: 8, reportCount: 42))
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: scheduler,
+                              transport: transport, sourceProbeDelay: 0.12, cornixCounter: counter, vialEnabled: true)
+        model.layoutSelection = .automatic
+        model.start()
+        defer { model.stop() }
+        transport.handler = { _ in .failure(.malformedResponse) }
+        transport.simulateConnect(.cornixLP)
+        func tap(_ usage: UInt32 = 4) {
+            monitor.onEvent?(keyEvent(usage: usage, isDown: true, device: Self.virtualKeyboard))
+            monitor.onEvent?(keyEvent(usage: usage, isDown: false, device: Self.virtualKeyboard))
+        }
+        tap()
+        tap()
+        tap(22)
+        model.rawHIDService.onEmptyPoll?(.now - .seconds(1))
+        XCTAssertFalse(model.isOverlayShown)
+        model.rawHIDService.onEmptyPoll?(.now)
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        XCTAssertTrue(model.isOverlayShown)
+        XCTAssertEqual(Set(model.presentations.filter(\.isPressed).map(\.keyID)), ["a", "s"])
+        XCTAssertFalse(model.fadeController.isPressed)
+        try await Task.sleep(for: .milliseconds(130))
+        XCTAssertFalse(model.presentations.contains(where: \.isPressed))
+        scheduler.fireAll()
+        XCTAssertFalse(model.isOverlayShown)
+        tap()
+        try await Task.sleep(for: .milliseconds(150))
+        model.rawHIDService.onEmptyPoll?(.now)
+        XCTAssertFalse(model.isOverlayShown)
+        tap()
+        counter.sampleValue = .init(serviceID: 8, reportCount: 43)
+        model.rawHIDService.onEmptyPoll?(.now)
+        XCTAssertFalse(model.isOverlayShown)
+        counter.sampleValue = nil
+        tap()
+        model.rawHIDService.onEmptyPoll?(.now)
+        XCTAssertFalse(model.isOverlayShown)
+    }
+
+    func testShortTapsDoNotCrossPrivacyRawOrReconnectBoundaries() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let scheduler = ManualFadeScheduler()
+        let counter = MockCornixKeyboardReportCounter(sample: .init(serviceID: 8, reportCount: 42))
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: scheduler,
+                              transport: transport, sourceProbeDelay: 0.12, cornixCounter: counter, vialEnabled: true)
+        model.layoutSelection = .automatic
+        model.start()
+        defer { model.stop() }
+        transport.handler = { _ in .failure(.malformedResponse) }
+        transport.simulateConnect(.cornixLP)
+        func tap() {
+            monitor.onEvent?(keyEvent(usage: 4, isDown: true, device: Self.virtualKeyboard))
+            monitor.onEvent?(keyEvent(usage: 4, isDown: false, device: Self.virtualKeyboard))
+        }
+        tap()
+        model.isPaused = true
+        tap()
+        model.isPaused = false
+        model.rawHIDService.onEmptyPoll?(.now)
+        XCTAssertFalse(model.isOverlayShown)
+        tap()
+        model.automaticSuppression = "secure"
+        model.automaticSuppression = nil
+        model.rawHIDService.onEmptyPoll?(.now)
+        XCTAssertFalse(model.isOverlayShown)
+        tap()
+        transport.simulateDisconnect()
+        transport.simulateConnect(.cornixLP)
+        model.rawHIDService.onEmptyPoll?(.now)
+        XCTAssertFalse(model.isOverlayShown)
+        tap()
+        model.handleRawMatrixUpdate([.init(row: 7, col: 5)])
+        model.handleRawMatrixUpdate([])
+        scheduler.fireAll()
+        model.rawHIDService.onEmptyPoll?(.now)
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        XCTAssertFalse(model.isOverlayShown)
+        tap()
+        model.rawHIDService.onEmptyPoll?(.now)
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        XCTAssertFalse(model.isOverlayShown)
+    }
+
+    func testVirtualReportsCannotOverrideRawTapsOrRepaintAfterRelease() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let scheduler = ManualFadeScheduler()
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: scheduler,
+                              transport: transport, vialEnabled: true)
+        defer { model.stop() }
+        model.layoutSelection = .automatic
+        model.start()
+        transport.handler = { _ in .failure(.malformedResponse) }
+        transport.simulateConnect(.cornixLP)
+        let thumb = MatrixPosition(row: 7, col: 5)
+        let down = keyEvent(usage: 0x2C, isDown: true, device: Self.virtualKeyboard)
+        let up = keyEvent(usage: 0x2C, isDown: false, device: Self.virtualKeyboard)
+        monitor.onEvent?(down)
+        XCTAssertFalse(model.isOverlayShown)
+        XCTAssertFalse(model.presentations.contains(where: \.isPressed))
+        model.handleRawMatrixUpdate([thumb])
+        XCTAssertEqual(model.keyPresentation(for: "RT0")?.isPressed, true)
+        model.handleRawMatrixUpdate([])
+        monitor.onEvent?(up)
+        scheduler.fireAll()
+        XCTAssertFalse(model.isOverlayShown)
+        model.handleRawMatrixUpdate([thumb])
+        monitor.onEvent?(down)
+        model.handleRawMatrixUpdate([])
+        monitor.onEvent?(up)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        // A missing poll cannot prove that the matrix was empty.
+        monitor.onEvent?(down)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        monitor.onEvent?(up)
+        monitor.onEvent?(keyEvent(usage: 4, isDown: true))
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        monitor.onEvent?(keyEvent(usage: 4, isDown: false))
+        monitor.onEvent?(down)
+        model.isPaused = true
+        model.isPaused = false
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertFalse(model.isOverlayShown)
+        XCTAssertFalse(model.presentations.contains(where: \.isPressed))
+    }
+
+    func testBLECounterCannotOverrideRawLayerOrSwitchOnKeyUp() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = NoopKeyboardMonitor()
+        let transport = MockRawHIDTransport()
+        let counter = MockCornixKeyboardReportCounter(sample: .init(serviceID: 8, reportCount: 1))
+        let model = makeModel(defaults: defaults, monitor: monitor, scheduler: ManualFadeScheduler(),
+                              transport: transport, cornixCounter: counter, vialEnabled: true)
+        defer { model.stop() }
+        model.layoutSelection = .automatic
+        model.start()
+        transport.handler = { _ in .failure(.malformedResponse) }
+        transport.simulateConnect(.cornixLP)
+        XCTAssertTrue(model.rawHIDService.isPollingActive)
+        model.handleRawMatrixUpdate([.init(row: 7, col: 5)])
+        try await Task.sleep(for: .milliseconds(250))
+        monitor.onEvent?(keyEvent(usage: 4, isDown: true, device: Self.virtualKeyboard))
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        XCTAssertEqual(model.layerStatus.index, 1)
+        model.handleDeviceConnected(.builtInMagicKeyboard)
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        XCTAssertEqual(model.presentations.filter(\.isPressed).map(\.keyID), ["RT0"])
+        model.handleRawMatrixUpdate([])
+        monitor.onEvent?(keyEvent(usage: 4, isDown: false, device: Self.virtualKeyboard))
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        transport.simulateDisconnect()
+        monitor.onEvent?(keyEvent(usage: 4, isDown: true, device: Self.virtualKeyboard))
+        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+    }
+
     func testAutomaticCornixDetectionUsesRawHIDMatrixBehindVirtualKeyboard() async {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let monitor = NoopKeyboardMonitor()
         let transport = MockRawHIDTransport()
+        let counter = MockCornixKeyboardReportCounter()
         let model = makeModel(
             defaults: defaults,
             monitor: monitor,
             scheduler: ManualFadeScheduler(),
             transport: transport,
-            sourceProbeDelay: 0.03,
+            sourceProbeDelay: 0.3,
+            cornixCounter: counter,
             vialEnabled: true
         )
         defer { model.stop() }
         model.layoutSelection = .automatic
         model.start()
-        transport.handler = { _ in .failure(.malformedResponse) }
+        let buffer = vialLayerKeymapBuffer(layers: 1, values: [0, 0x14] + Array(repeating: 0, count: 54))
+        transport.handler = { request in
+            switch request[0] {
+            case 0xFE where request[1] == 0x05: return .success(self.vialUnlockedStatus())
+            case 0x11: return .success([0x11, 1] + Array(repeating: 0, count: 30))
+            case 0x12: return .success(self.vialKeymapChunk(buffer, request: request))
+            case 0x02 where request[1] == 0x03: return .success(self.vialMatrixReport([]))
+            default: return .failure(.malformedResponse)
+            }
+        }
         transport.simulateConnect(.cornixLP)
         XCTAssertTrue(model.rawHIDConnected)
         XCTAssertEqual(model.layoutSelection, .automatic)
@@ -401,15 +637,38 @@ final class AppModelTests: XCTestCase {
         model.handleRawMatrixUpdate([])
         monitor.onEvent?(keyEvent(usage: 0x14, isDown: false, device: Self.virtualKeyboard))
 
-        // Typing on another keyboard while Cornix is active (automatic mode) and
-        // the Cornix matrix stays empty falls back to Magic after the probe.
+        // Only a successful poll started after the virtual key went down counts.
+        let polling = await waitUntil { model.rawHIDService.matrixPollCount > 0 }
+        XCTAssertTrue(polling)
         monitor.onEvent?(keyEvent(usage: 0x04, isDown: true, device: Self.virtualKeyboard))
         XCTAssertEqual(model.activeLayoutID, .cornixLP42)
-        try? await Task.sleep(nanoseconds: 120_000_000)
-        XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
+        model.rawHIDService.onEmptyPoll?(.now - .seconds(1))
+        XCTAssertEqual(model.activeLayoutID, .cornixLP42)
+        let switched = await waitUntil { model.activeLayoutID == .magicKeyboardJIS }
+        XCTAssertTrue(switched)
         XCTAssertEqual(model.keyPresentation(for: "a")?.mainLabel, "A")
         XCTAssertEqual(model.keyPresentation(for: "a")?.isPressed, true)
         monitor.onEvent?(keyEvent(usage: 0x04, isDown: false, device: Self.virtualKeyboard))
+
+        counter.sampleValue = .init(serviceID: 8, reportCount: 42)
+        model.vialRawHIDEnabled = false
+        model.vialRawHIDEnabled = true
+        transport.simulateConnect(.cornixLP)
+        let resumed = await waitUntil { model.rawHIDService.matrixPollCount > 5 }
+        XCTAssertTrue(resumed)
+        // After the Raw HID attribution window, let the real polling loop
+        // confirm a virtual tap released before the next matrix request.
+        try? await Task.sleep(for: .milliseconds(310))
+        monitor.onEvent?(keyEvent(usage: 0x16, isDown: true, device: Self.virtualKeyboard))
+        monitor.onEvent?(keyEvent(usage: 0x16, isDown: false, device: Self.virtualKeyboard))
+        XCTAssertEqual(model.keyPresentation(for: "s")?.isPressed, false)
+        let flashed = await waitUntil { model.keyPresentation(for: "s")?.isPressed == true }
+        XCTAssertTrue(flashed)
+        XCTAssertFalse(model.fadeController.isPressed)
+        model.isPaused = true
+        model.isPaused = false
+        XCTAssertFalse(model.presentations.contains(where: \.isPressed))
+        XCTAssertFalse(model.isOverlayShown)
     }
 
     func testManualLayoutSelectionIsNotOverriddenByRawHIDMatrixOrProbe() async {
@@ -472,7 +731,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.activeLayoutID, .magicKeyboardJIS)
         XCTAssertEqual(model.keyPresentation(for: "a")?.isPressed, true)
         XCTAssertTrue(model.keyboardSourceStatusText.contains("Magic Keyboard"))
-        XCTAssertTrue(model.lastKeyboardInputDiagnosticsText.contains("Magic Keyboard"))
+        XCTAssertEqual(model.lastKeyboardInputDiagnosticsText, "入力を検出しました")
         monitor.onEvent?(keyEvent(usage: 0x04, isDown: false, device: Self.virtualKeyboard))
 
         // Cornix LP typing: BTLEServer increments the Cornix keyboard report
@@ -483,8 +742,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "Q")
         XCTAssertEqual(model.keyPresentation(for: "L01")?.isPressed, true)
         XCTAssertTrue(model.keyboardSourceStatusText.contains("Cornix LP"))
-        XCTAssertTrue(model.lastKeyboardInputDiagnosticsText.contains("Cornix LP"))
-        XCTAssertTrue(model.lastKeyboardInputDiagnosticsText.contains("Q"))
+        XCTAssertEqual(model.lastKeyboardInputDiagnosticsText, "入力を検出しました")
         XCTAssertTrue(model.cornixReportDiagnosticsText.contains("102"))
 
         counter.sampleValue = CornixReportCounterSample(serviceID: 7, reportCount: 103)
@@ -881,12 +1139,18 @@ extension AppModelTests {
         XCTAssertEqual(model.keyPresentation(for: "RT0")?.sublabel, "L1")
         XCTAssertEqual(model.keyPresentation(for: "RT0")?.mainLabel, "Space")
 
+        XCTAssertTrue(model.cornixChanges.ids.contains("L01"))
+        XCTAssertFalse(model.cornixChanges.ids.contains("RT0"))
+        XCTAssertFalse(model.cornixChanges.ids.contains("L00"))
+
         // Multiple held layer keys: QMK resolves the highest active layer.
         matrixPositions = [lt1, lt2]
         let layer2 = await waitUntil(timeout: 1.5) {
             model.layerStatus.index == 2
                 && model.keyPresentation(for: "R10")?.mainLabel == "↑"
         }
+        XCTAssertFalse(model.cornixChanges.ids.contains("L00"))
+        XCTAssertTrue(model.cornixChanges.ids.contains("R10"))
         XCTAssertTrue(layer2, "simultaneous LT(1) + LT(2) must show layer 2")
         XCTAssertEqual(model.keyPresentation(for: "L01")?.mainLabel, "!")
         XCTAssertEqual(model.keyPresentation(for: "RT2")?.isLayerActiveSource, true)
