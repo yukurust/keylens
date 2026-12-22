@@ -180,8 +180,8 @@ final class BrandingRenderTests: XCTestCase {
         let about = try XCTUnwrap(render(SettingsView(model: model, tab: .about), size: CGSize(width: 840, height: 620)))
         XCTAssertGreaterThan(colorfulPixelRatio(about), 0.001, "about pane should show the rainbow brand icon")
 
-        let guideLight = try XCTUnwrap(render(PermissionGuideView(model: model, onClose: {}), size: CGSize(width: 600, height: 460)))
-        let guideDark = try XCTUnwrap(render(PermissionGuideView(model: model, onClose: {}), size: CGSize(width: 600, height: 460), appearance: .darkAqua))
+        let guideLight = try XCTUnwrap(render(PermissionGuideView(model: model, onClose: {}), size: PermissionGuideView.size))
+        let guideDark = try XCTUnwrap(render(PermissionGuideView(model: model, onClose: {}), size: PermissionGuideView.size, appearance: .darkAqua))
         XCTAssertGreaterThan(averageLuminance(guideLight), averageLuminance(guideDark) + 0.2)
 
         let settingsLight = try XCTUnwrap(render(SettingsView(model: model, tab: .integrations), size: CGSize(width: 840, height: 620)))
@@ -279,12 +279,17 @@ final class BrandingRenderTests: XCTestCase {
         )
         defer { deniedModel.stop() }
         try writePNG(
-            render(PermissionGuideView(model: deniedModel, onClose: {}), size: CGSize(width: 600, height: 460), appearance: .aqua),
+            render(PermissionGuideView(model: deniedModel, onClose: {}), size: PermissionGuideView.size, appearance: .aqua),
             to: output.appendingPathComponent("permission-guide-light.png")
         )
         try writePNG(
-            render(PermissionGuideView(model: deniedModel, onClose: {}), size: CGSize(width: 600, height: 460), appearance: .darkAqua),
+            render(PermissionGuideView(model: deniedModel, onClose: {}), size: PermissionGuideView.size, appearance: .darkAqua),
             to: output.appendingPathComponent("permission-guide-dark.png")
+        )
+
+        try writePNG(
+            render(PermissionGuideView(model: model, onClose: {}), size: PermissionGuideView.size, appearance: .darkAqua),
+            to: output.appendingPathComponent("permission-ready-dark.png")
         )
 
         for (preview, filename) in [
