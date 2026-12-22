@@ -488,7 +488,7 @@ public final class AppModel: ObservableObject {
         presentations.first { $0.keyID == keyID }
     }
 
-    private func currentCornixKeymap() -> VialKeymap {
+    func currentCornixKeymap() -> VialKeymap {
         vialKeymaps[.cornixLP42] ?? cornixDefaultKeymap
     }
 

@@ -58,8 +58,8 @@ public struct SettingsView: View {
         let query = navigation.query.trimmingCharacters(in: .whitespacesAndNewlines)
         return SettingsTab.allCases.filter { tab in
             let topics: String = switch tab {
-            case .general: "権限 入力監視 キーボード レイアウト クイック設定"
-            case .appearance: "位置 フェードアウト 手動レイヤー ハイライト"
+            case .general: "権限 入力監視 キーボード レイアウト クイック設定 表示例 プレビュー"
+            case .appearance: "位置 フェードアウト 手動レイヤー ハイライト 表示例 プレビュー"
             case .integrations: "Vial Raw HID Karabiner JSON 診断"
             case .about: "KeyLens バージョン 特徴 プライバシー ライセンス"
             }
@@ -71,7 +71,18 @@ public struct SettingsView: View {
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 212)
-            content
+            VStack(spacing: 0) {
+                content
+                if navigation.tab == .general || navigation.tab == .appearance {
+                    SettingsKeyboardPreview(
+                        preset: model.currentPreset,
+                        keymap: model.activeLayoutID == .cornixLP42 ? model.currentCornixKeymap() : nil,
+                        layer: model.manualLayerIndex,
+                        delay: model.fadeOutDelay
+                    )
+                    .equatable()
+                }
+            }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(BrandPalette.windowBackground)
                 .clipShape(.rect(cornerRadius: 14))

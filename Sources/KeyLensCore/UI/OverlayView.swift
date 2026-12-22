@@ -69,6 +69,7 @@ struct KeyCapView: View {
     let metrics: LayoutGeometry.KeyCapRenderMetrics
     let center: CGPoint
     let unitSize: CGFloat
+    var outlinesPress = false
 
     private var cornerRadius: CGFloat {
         min(
@@ -150,6 +151,13 @@ struct KeyCapView: View {
         .frame(width: metrics.rotatedSize.width, height: metrics.rotatedSize.height, alignment: .topLeading)
         .contentShape(keyShape)
         .glassEffect(glass, in: keyShape)
+        .overlay {
+            // Glass loses its tint in inactive windows. Keep the miniature readable.
+            if outlinesPress && presentation.isPressed {
+                keyShape.stroke(presentation.isLayerActiveSource ? BrandPalette.overlayLayerTint : Color.primary,
+                                lineWidth: 3)
+            }
+        }
         .position(x: center.x, y: center.y)
         .animation(.spring(response: 0.2, dampingFraction: 0.78), value: presentation.isPressed)
         .animation(.easeOut(duration: 0.18), value: presentation.isLayerActiveSource)
@@ -175,14 +183,29 @@ public struct KeyboardOverlayView: View {
     }
 
     public var body: some View {
-        let preset = model.currentPreset
+        KeyboardCanvas(
+            preset: model.currentPreset,
+            presentations: model.presentations,
+            isVisible: model.isOverlayShown || model.positionAdjustmentEnabled
+        )
+        .allowsHitTesting(model.positionAdjustmentEnabled)
+    }
+}
+
+/// Value-only rendering shared by the panel and the settings example.
+struct KeyboardCanvas: View {
+    let preset: KeyLayoutPreset
+    let presentations: [KeyPresentation]
+    let isVisible: Bool
+    var outlinesPress = false
+
+    var body: some View {
         let geometry = LayoutGeometry(keys: preset.keys)
         let size = geometry.canvasSizePoints()
         let presentationsByID = Dictionary(
-            model.presentations.map { ($0.keyID, $0) },
+            presentations.map { ($0.keyID, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let isVisible = model.isOverlayShown || model.positionAdjustmentEnabled
         let spacing = geometry.glassContainerSpacing
 
         GlassEffectContainer(spacing: spacing) {
@@ -198,7 +221,8 @@ public struct KeyboardOverlayView: View {
                         presentation: presentation,
                         metrics: metrics,
                         center: center,
-                        unitSize: geometry.unitSize
+                        unitSize: geometry.unitSize,
+                        outlinesPress: outlinesPress
                     )
                 }
             }
@@ -209,7 +233,6 @@ public struct KeyboardOverlayView: View {
         .scaleEffect(isVisible ? 1 : 0.965, anchor: .bottom)
         .blur(radius: isVisible ? 0 : 4)
         .animation(.easeOut(duration: 0.24), value: isVisible)
-        .animation(.easeOut(duration: 0.2), value: model.activeLayoutID)
-        .allowsHitTesting(model.positionAdjustmentEnabled)
+        .animation(.easeOut(duration: 0.2), value: preset.presetId)
     }
 }
