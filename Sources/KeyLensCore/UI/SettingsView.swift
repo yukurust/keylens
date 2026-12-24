@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -61,7 +62,7 @@ public struct SettingsView: View {
         let query = navigation.query.trimmingCharacters(in: .whitespacesAndNewlines)
         return SettingsTab.allCases.filter { tab in
             let topics: String = switch tab {
-            case .general: "権限 入力監視 キーボード レイアウト クイック設定 表示例 プレビュー"
+            case .general: "ログイン時に起動 自動起動 権限 入力監視 キーボード レイアウト クイック設定 表示例 プレビュー"
             case .appearance: "位置 フェードアウト 手動レイヤー ハイライト 表示例 プレビュー"
             case .integrations: "Vial Raw HID Karabiner JSON 診断"
             case .privacy: "一時停止 ショートカット セキュア入力 除外 修飾キー"
@@ -252,7 +253,7 @@ public struct SettingsView: View {
 
     private func subtitle(for tab: SettingsTab) -> String {
         switch tab {
-        case .general: return "入力監視の権限と、表示するキーボードレイアウトを設定します。"
+        case .general: return "ログイン時の起動、入力監視の権限、キーボードレイアウトを設定します。"
         case .appearance: return "Liquid Glass オーバーレイの表示位置・フェード・レイヤーを調整します。"
         case .integrations: return "既定では入力監視のみで動作します。Vial・Karabiner・カスタム JSON は任意のオプションです。"
         case .privacy: return "画面を共有すると、押したキーが相手に見える場合があります。"
@@ -264,6 +265,30 @@ public struct SettingsView: View {
 
     private var generalPane: some View {
         VStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                toggleRow(
+                    title: "ログイン時に起動",
+                    description: "Macにログインすると自動的に起動します",
+                    isOn: Binding(
+                        get: { model.loginItem.status == .enabled },
+                        set: { model.loginItem.setEnabled($0) }
+                    )
+                )
+                .disabled(!model.loginItem.canToggle)
+                if let guidance = model.loginItem.guidance {
+                    Text(guidance)
+                        .font(BrandTypography.cardCaption)
+                        .foregroundStyle(BrandPalette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("ログイン項目を開く") {
+                        SMAppService.openSystemSettingsLoginItems()
+                    }
+                    .buttonStyle(.brandSecondary)
+                }
+            }
+            .brandCard()
+            .onAppear { model.loginItem.refresh() }
+
             brandCard(title: "入力監視") {
                 HStack(spacing: 9) {
                     Circle()
@@ -926,6 +951,7 @@ public final class SettingsWindowController: NSWindowController {
     }
 
     public func show(model: AppModel, tab: SettingsTab = .general) {
+        model.loginItem.refresh()
         navigation.query = ""
         navigation.tab = tab
         if window == nil {

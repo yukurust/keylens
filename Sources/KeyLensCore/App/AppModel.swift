@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import ServiceManagement
 
 /// Central coordinator for KeyLens. It is @MainActor-isolated and takes all HID,
 /// permission, persistence, and timer dependencies via injection so logic can be
@@ -68,6 +69,7 @@ public final class AppModel: ObservableObject {
     /// and parsing `karabinerFileURL` read-only.
     public let karabinerConfigLoader: ((URL) throws -> KarabinerConfig)?
     public let isPreviewMode: Bool
+    lazy var loginItem = LoginItem(service: isPreviewMode ? nil : SMAppService.mainApp)
     public weak var panelController: PanelController?
 
     private let settings: SettingsStore
