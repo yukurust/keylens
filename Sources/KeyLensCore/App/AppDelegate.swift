@@ -89,6 +89,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               app.bundleIdentifier == "com.apple.systempreferences" else { return }
         AppEnvironment.model.refreshPermissions()
+        AppEnvironment.model.loginItem.refresh()
     }
 
     public func applicationDidBecomeActive(_ notification: Notification) {
@@ -96,6 +97,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // accessory process back to a regular (Dock-visible) app.
         enforceAccessoryActivationPolicy()
         AppEnvironment.model.refreshPermissions()
+        AppEnvironment.model.loginItem.refresh()
     }
 
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -124,9 +126,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func writeStatusItemDiagnosticsIfRequested() {
         guard let path = ProcessInfo.processInfo.environment["KEYLENS_STATUS_ITEM_DIAGNOSTICS"],
-              let controller = statusBarController,
-              let data = try? JSONSerialization.data(
-                withJSONObject: controller.diagnostics(),
+              let controller = statusBarController else { return }
+        var diagnostics = controller.diagnostics()
+        diagnostics["loginItemStatus"] = AppEnvironment.model.loginItem.status.rawValue
+        guard let data = try? JSONSerialization.data(
+                withJSONObject: diagnostics,
                 options: [.prettyPrinted, .sortedKeys]
               ) else { return }
         try? data.write(to: URL(fileURLWithPath: path), options: .atomic)

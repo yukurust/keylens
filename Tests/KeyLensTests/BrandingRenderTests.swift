@@ -167,6 +167,7 @@ final class BrandingRenderTests: XCTestCase {
         )
         defer { model.stop() }
 
+        model.loginItem = LoginItem(service: nil)
         for tab in SettingsTab.allCases {
             let light = try XCTUnwrap(render(SettingsView(model: model, tab: tab), size: CGSize(width: 840, height: 620)))
             let dark = try XCTUnwrap(render(SettingsView(model: model, tab: tab), size: CGSize(width: 840, height: 620), appearance: .darkAqua))
@@ -252,6 +253,7 @@ final class BrandingRenderTests: XCTestCase {
         )
         defer { model.stop() }
 
+        model.loginItem = LoginItem(service: nil)
         for tab in SettingsTab.allCases {
             let name = "settings-\(tab.rawValue)"
             try writePNG(
